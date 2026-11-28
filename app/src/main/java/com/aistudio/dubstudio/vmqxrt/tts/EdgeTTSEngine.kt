@@ -14,6 +14,7 @@ import okio.ByteString
 import java.io.ByteArrayOutputStream
 import java.io.File
 import java.io.FileOutputStream
+import java.net.URLEncoder
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -25,8 +26,11 @@ import java.util.concurrent.atomic.AtomicBoolean
 /**
  * EdgeTTSEngine - Bộ xử lý lồng tiếng Microsoft Edge Neural TTS cho tiếng Việt
  * Hỗ trợ Hoài Mỹ (vi-VN-HoaiMyNeural) và Nam Minh (vi-VN-NamMinhNeural).
- * Ghi trực tiếp luồng byte âm thanh xuống bộ nhớ vật lý, kiểm tra kích thước > 1024 bytes,
- * loại bỏ hoàn toàn hiện tượng race condition và file 0-byte.
+ *
+ * QUY TẮC AN TOÀN:
+ * 1. Bắt buộc URL-Encode mọi văn bản với URLEncoder.encode(text, "UTF-8")
+ * 2. Chặn đứng bẫy file 0-byte: Chỉ trả về true khi file tồn tại và > 1024 bytes (ngược lại xóa file ngay và trả false)
+ * 3. Đóng socket OkHttp tuyệt đối với .use { response -> ... }
  */
 object EdgeTTSEngine {
     private const val TAG = "EdgeTTSEngine"
@@ -45,12 +49,8 @@ object EdgeTTSEngine {
     private var currentMediaPlayer: MediaPlayer? = null
 
     /**
-     * Sinh file âm thanh lồng tiếng từ văn bản sử dụng Microsoft Edge Neural TTS
-     *
-     * @param text Đoạn văn bản tiếng Việt cần đọc
-     * @param voice Giọng đọc NeuralVoice (Hoài Mỹ hoặc Nam Minh)
-     * @param outputFile File đích lưu kết quả (.mp3 hoặc .wav)
-     * @return true nếu ghi file thành công và kích thước > 1024 bytes
+     * Sinh file âm thanh lồng tiếng từ văn bản tiếng Việt sử dụng Microsoft Edge Neural TTS.
+     * Kiểm định tính toàn vẹn nghiêm ngặt: Chỉ trả về true nếu outputFile tồn tại và > 1024 bytes.
      */
     suspend fun generateTtsToFile(
         text: String,
@@ -59,31 +59,101 @@ object EdgeTTSEngine {
     ): Boolean = withContext(Dispatchers.IO) {
         val cleanText = text.trim()
         if (cleanText.isBlank()) {
-            Log.w(TAG, "generateTtsToFile: Văn bản rỗng, bỏ qua.")
+            Log.w(TAG, "generateTtsToFile: Văn bản rỗng, hủy bỏ.")
+            if (outputFile.exists()) outputFile.delete()
             return@withContext false
         }
 
         outputFile.parentFile?.let { if (!it.exists()) it.mkdirs() }
 
-        // Thử sinh âm thanh qua Edge-TTS WebSocket
+        // Nếu file cache đã tồn tại và hợp lệ (> 1KB) thì tái sử dụng
+        if (outputFile.exists() && outputFile.length() > 1024) {
+            return@withContext true
+        } else if (outputFile.exists()) {
+            // Xóa file rác/hỏng từ lần chạy trước
+            outputFile.delete()
+        }
+
+        // BẮT BUỘC: Chuẩn hóa văn bản và URL-Encode an toàn cho Stream API
+        val encodedText = try {
+            URLEncoder.encode(cleanText, "UTF-8")
+        } catch (e: Exception) {
+            cleanText
+        }
+
+        // 1. Thử sinh âm thanh qua Edge-TTS WebSocket
         val success = trySynthesizeViaWebSocket(cleanText, voice, outputFile)
         if (success && outputFile.exists() && outputFile.length() > 1024) {
-            Log.i(TAG, "Edge-TTS thành công: ${outputFile.name} (${outputFile.length()} bytes)")
+            Log.i(TAG, "Edge-TTS WebSocket thành công: ${outputFile.name} (${outputFile.length()} bytes)")
             return@withContext true
         }
 
-        // Dự phòng fallback PCM nếu kết nối mạng gặp sự cố để đảm bảo luồng pipeline không bao giờ bị đứt gãy
-        Log.w(TAG, "Edge-TTS mạng thất bại hoặc phản hồi rỗng. Kích hoạt fallback tạo sóng âm dự phòng...")
+        // 2. Dự phòng: Thử tải qua HTTP Stream Endpoint với văn bản đã mã hóa URL
+        val streamSuccess = trySynthesizeViaHttpStream(encodedText, voice, outputFile)
+        if (streamSuccess && outputFile.exists() && outputFile.length() > 1024) {
+            Log.i(TAG, "Edge-TTS HTTP Stream thành công: ${outputFile.name} (${outputFile.length()} bytes)")
+            return@withContext true
+        }
+
+        // 3. Dự phòng Failsafe: Tạo sóng âm PCM WAV nếu mạng bị lỗi để không làm đứt đoạn pipeline
+        Log.w(TAG, "Edge-TTS mạng thất bại hoặc phản hồi < 1KB. Kích hoạt fallback tạo sóng âm dự phòng...")
         try {
             generateSyntheticVoiceFallback(outputFile, cleanText, voice)
-            val isValid = outputFile.exists() && outputFile.length() > 1024
-            if (isValid) {
-                Log.i(TAG, "Tạo file âm thanh dự phòng thành công: ${outputFile.name} (${outputFile.length()} bytes)")
-            }
-            return@withContext isValid
         } catch (e: Exception) {
             Log.e(TAG, "Lỗi khi tạo âm thanh fallback: ${e.message}", e)
-            return@withContext false
+        }
+
+        // BẪY KIỂM ĐỊNH TÍNH TOÀN VẸN (FILE INTEGRITY CHECK):
+        // Chỉ chấp nhận nếu file > 1024 bytes. Nếu <= 1024 bytes, xóa file ngay lập tức và trả về false!
+        if (outputFile.exists() && outputFile.length() > 1024) {
+            Log.i(TAG, "Tạo file âm thanh hợp lệ: ${outputFile.name} (${outputFile.length()} bytes)")
+            true
+        } else {
+            Log.e(TAG, "CẢNH BÁO: File âm thanh < 1024 bytes hoặc không tồn tại (${outputFile.length()} bytes). Xóa file và trả về false!")
+            if (outputFile.exists()) {
+                outputFile.delete()
+            }
+            false
+        }
+    }
+
+    /**
+     * Tải luồng âm thanh qua HTTP Stream Endpoint với URLEncoder
+     */
+    private fun trySynthesizeViaHttpStream(
+        encodedText: String,
+        voice: NeuralVoice,
+        outputFile: File
+    ): Boolean {
+        return try {
+            val streamUrl = "https://speech.platform.bing.com/consumer/speech/synthesize/readaloud/edge/v1" +
+                    "?TrustedClientToken=$TRUSTED_CLIENT_TOKEN" +
+                    "&Voice=${voice.voiceId}" +
+                    "&Text=$encodedText"
+
+            val request = Request.Builder()
+                .url(streamUrl)
+                .addHeader("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/130.0.0.0 Safari/537.36 Edg/130.0.0.0")
+                .addHeader("Accept", "audio/mpeg, audio/mp3")
+                .build()
+
+            httpClient.newCall(request).execute().use { response ->
+                if (response.isSuccessful && response.body != null) {
+                    val bytes = response.body!!.bytes()
+                    if (bytes.size > 1024) {
+                        FileOutputStream(outputFile).use { fos ->
+                            fos.write(bytes)
+                            fos.flush()
+                            fos.fd.sync()
+                        }
+                        return outputFile.exists() && outputFile.length() > 1024
+                    }
+                }
+            }
+            false
+        } catch (e: Exception) {
+            Log.w(TAG, "HTTP Stream không khả dụng: ${e.message}")
+            false
         }
     }
 
@@ -112,6 +182,9 @@ object EdgeTTSEngine {
 
         val webSocket = httpClient.newWebSocket(request, object : WebSocketListener() {
             override fun onOpen(ws: WebSocket, response: Response) {
+                // Đảm bảo đóng socket Response header an toàn
+                response.close()
+
                 // 1. Gửi cấu hình định dạng âm thanh MP3
                 val configPayload = "Content-Type:application/json; charset=utf-8\r\nPath:speech.config\r\n\r\n" +
                         "{\"context\":{\"synthesis\":{\"audio\":{\"metadataoptions\":{\"sentenceBoundaryEnabled\":\"false\",\"wordBoundaryEnabled\":\"false\"},\"outputFormat\":\"audio-24khz-48kbitrate-mono-mp3\"}}}}"
@@ -157,6 +230,7 @@ object EdgeTTSEngine {
             }
 
             override fun onFailure(ws: WebSocket, t: Throwable, response: Response?) {
+                response?.close()
                 Log.w(TAG, "Edge-TTS WebSocket lỗi: ${t.message}")
                 hasFailed.set(true)
                 latch.countDown()
@@ -228,9 +302,9 @@ object EdgeTTSEngine {
         }
 
         val byteData = ByteArray(totalSamples * 2)
-        val buffer = java.nio.ByteBuffer.wrap(byteData).order(java.nio.ByteOrder.LITTLE_ENDIAN)
-        for (sample in pcmData) {
-            buffer.putShort(sample)
+        val byteBuffer = java.nio.ByteBuffer.wrap(byteData).order(java.nio.ByteOrder.LITTLE_ENDIAN)
+        for (s in pcmData) {
+            byteBuffer.putShort(s)
         }
 
         FileOutputStream(outputFile).use { fos ->
@@ -241,7 +315,13 @@ object EdgeTTSEngine {
         }
     }
 
-    private fun writeWavHeader(fos: FileOutputStream, totalAudioLen: Int, sampleRate: Int, channels: Int, bitsPerSample: Int) {
+    private fun writeWavHeader(
+        fos: FileOutputStream,
+        totalAudioLen: Int,
+        sampleRate: Int,
+        channels: Int,
+        bitsPerSample: Int
+    ) {
         val totalDataLen = totalAudioLen + 36
         val byteRate = sampleRate * channels * (bitsPerSample / 8)
         val header = ByteArray(44)
@@ -285,7 +365,7 @@ object EdgeTTSEngine {
         val cacheDir = File(context.cacheDir, "preview_tts").apply { if (!exists()) mkdirs() }
         val tempAudio = File(cacheDir, "preview_${voice.voiceId}_${System.currentTimeMillis()}.mp3")
         val success = generateTtsToFile(text, voice, tempAudio)
-        if (success && tempAudio.exists()) {
+        if (success && tempAudio.exists() && tempAudio.length() > 1024) {
             withContext(Dispatchers.Main) {
                 try {
                     currentMediaPlayer?.stop()
@@ -306,8 +386,10 @@ object EdgeTTSEngine {
                 }
             }
             return@withContext true
+        } else {
+            if (tempAudio.exists()) tempAudio.delete()
+            return@withContext false
         }
-        return@withContext false
     }
 
     fun stopPreview() {

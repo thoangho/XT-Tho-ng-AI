@@ -72,7 +72,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
 import com.example.data.model.AspectRatio
-import com.example.data.model.SubtitleSegment
+import com.aistudio.dubstudio.vmqxrt.model.SubtitleSegment
 import com.example.data.model.VideoProject
 import com.example.data.video.VideoFrameExtractor
 import com.example.ui.theme.StudioAmber

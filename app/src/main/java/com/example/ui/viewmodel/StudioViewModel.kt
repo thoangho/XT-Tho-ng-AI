@@ -7,10 +7,12 @@ import android.util.Log
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.example.data.local.StudioDatabase
+import com.aistudio.dubstudio.vmqxrt.data.ApiKeyManager
+import com.aistudio.dubstudio.vmqxrt.model.SubtitleSegment
+import com.aistudio.dubstudio.vmqxrt.network.GeminiAudioSubtitler
 import com.example.data.model.DubbingConfig
 import com.example.data.model.MaskConfig
 import com.example.data.model.SubtitleConfig
-import com.example.data.model.SubtitleSegment
 import com.example.data.model.VideoProject
 import com.example.data.model.VoiceOption
 import com.example.data.network.TranslationService
@@ -29,7 +31,6 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.firstOrNull
 import kotlinx.coroutines.flow.update
 import com.example.data.network.ApiKeyException
-import com.example.data.network.ApiKeyManager
 import com.example.util.BatteryHelper
 import com.example.util.BatteryInfo
 import kotlinx.coroutines.launch
@@ -200,7 +201,7 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
                     isApiKeyValid = null
                 )
             }
-            showNotice("Đã xoá danh sách API Key. Hệ thống chuyển sang chế độ Google Neural Direct miễn phí.")
+            showNotice("Đã xoá API Key cá nhân. Hệ thống tiếp tục sử dụng Firebase AI Logic (Gemini 3.8 Flash) tích hợp sẵn.")
             return
         }
 
@@ -284,7 +285,7 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
                 isApiKeyValid = null
             )
         }
-        showNotice("Đã xoá danh sách API Key. Hệ thống sử dụng Google Neural Direct miễn phí.")
+        showNotice("Đã xoá API Key cá nhân. Hệ thống sử dụng Firebase AI Logic (Gemini 3.8 Flash) tích hợp sẵn.")
     }
 
     fun openApiKeyDialog() {
@@ -1185,10 +1186,9 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
             return
         }
 
-        // Module 1: API Key Check & Engine Selection
+        // Module 1: Firebase AI Logic Engine Selection (không cần API Key cá nhân)
         val userApiKeyInput = _uiState.value.userApiKey
-        val hasConfiguredKey = TranslationService.hasConfiguredApiKey(userApiKeyInput)
-        val engineName = if (hasConfiguredKey) "XThoáng AI (Gemini 2.5 Flash)" else "Google Neural Direct (Không cần Key)"
+        val engineName = "XThoáng AI (Firebase AI Logic - Gemini 3.8 Flash)"
 
         viewModelScope.launch {
             _uiState.update {
@@ -1207,12 +1207,13 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
                     subtitleDao.getSubtitlesList(project.id)
                 }
                 var rawSource = currentSegments
+                var aiTranscriptionError: String? = null
 
                 if (rawSource.isEmpty()) {
-                    // Kiểm tra tệp video thực tế trên máy để bóc tách âm thanh và gọi Gemini Speech-to-Text
+                    // Kiểm tra tệp video thực tế trên máy để bóc tách âm thanh và gọi Firebase AI Logic Speech-to-Text
                     val videoPath = if (project.videoUri.startsWith("file://")) project.videoUri.removePrefix("file://") else project.videoUri
                     val videoFile = File(videoPath)
-                    if (videoFile.exists() && hasConfiguredKey) {
+                    if (videoFile.exists()) {
                         addLog("[1/2] Bóc tách luồng âm thanh thực tế từ tệp video...")
                         _uiState.update {
                             it.copy(
@@ -1223,36 +1224,56 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
                         }
                         val extracted = AudioExtractorHelper.extractAudioFromVideo(getApplication(), videoFile)
                         if (extracted != null && extracted.audioFile.exists()) {
-                            addLog("-> Đã tách xong âm thanh (${extracted.durationMs / 1000}s). Đang gửi luồng Audio lên Gemini 2.5 Flash để bóc tách lời thoại & tạo phụ đề...")
+                            addLog("-> Đã tách xong âm thanh (${extracted.durationMs / 1000}s). Đang gửi luồng Audio lên Firebase AI Logic (Gemini 3.8 Flash) để bóc tách lời thoại & tạo phụ đề...")
                             _uiState.update {
                                 it.copy(
                                     processingProgress = 0.35f,
-                                    processingStageTitle = "[1/2] Gemini AI đang phân tích âm thanh & dịch..."
+                                    processingStageTitle = "[1/2] Gemini 3.8 Flash đang phân tích âm thanh & dịch..."
                                 )
                             }
-                            val transcribedSegments = TranslationService.transcribeAndTranslateAudioWithGemini(
-                                audioFile = extracted.audioFile,
+                            val subtitlerResult = GeminiAudioSubtitler.defaultInstance.extractAudioAndGenerateSubtitles(
+                                context = getApplication(),
+                                audioOrVideoFile = extracted.audioFile,
                                 userApiKey = userApiKeyInput,
                                 videoTitle = project.title,
                                 projectId = project.id
                             )
+                            subtitlerResult.exceptionOrNull()?.let { err ->
+                                aiTranscriptionError = err.localizedMessage ?: err.message
+                                addLog("⚠️ Firebase AI Logic bóc tách âm thanh gặp lỗi: $aiTranscriptionError")
+                            }
+                            val transcribedSegments = subtitlerResult.getOrNull()
+                                ?: TranslationService.transcribeAndTranslateAudioWithGemini(
+                                    audioFile = extracted.audioFile,
+                                    userApiKey = userApiKeyInput,
+                                    videoTitle = project.title,
+                                    projectId = project.id
+                                )
                             if (!transcribedSegments.isNullOrEmpty()) {
-                                addLog("✅ Gemini 2.5 Flash đã bóc tách thành công ${transcribedSegments.size} câu phụ đề kèm mốc thời gian từ âm thanh video!")
+                                addLog("✅ Firebase AI Logic đã bóc tách thành công ${transcribedSegments.size} câu phụ đề kèm mốc thời gian từ âm thanh video!")
                                 rawSource = transcribedSegments
                             }
+                        } else {
+                            aiTranscriptionError = "Không thể tách luồng âm thanh từ video này."
+                            addLog("⚠️ $aiTranscriptionError")
                         }
                     }
                 }
 
                 if (rawSource.isEmpty()) {
+                    val detailError = if (!aiTranscriptionError.isNullOrBlank()) {
+                        "Không thể bóc tách phụ đề tự động ($aiTranscriptionError). Vui lòng kiểm tra kết nối mạng/App Check hoặc nạp tệp phụ đề .SRT."
+                    } else {
+                        "Video chưa có dữ liệu phụ đề để dịch. Vui lòng nạp tệp phụ đề .SRT hoặc nhập video có kèm âm thanh lời thoại."
+                    }
                     _uiState.update {
                         it.copy(
                             isProcessing = false,
                             errorAlertTitle = "Chưa có phụ đề",
-                            errorAlertMessage = "Video chưa có dữ liệu phụ đề để dịch. Vui lòng nạp tệp phụ đề .SRT hoặc nhập video có kèm âm thanh lời thoại."
+                            errorAlertMessage = detailError
                         )
                     }
-                    showNotice("⚠️ Chưa có phụ đề trong video! Vui lòng nạp tệp .SRT hoặc kiểm tra âm thanh video.")
+                    showNotice("⚠️ Chưa có phụ đề! $detailError")
                     return@launch
                 }
 

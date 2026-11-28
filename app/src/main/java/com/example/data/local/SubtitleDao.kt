@@ -6,7 +6,7 @@ import androidx.room.Insert
 import androidx.room.OnConflictStrategy
 import androidx.room.Query
 import androidx.room.Update
-import com.example.data.model.SubtitleSegment
+import com.aistudio.dubstudio.vmqxrt.model.SubtitleSegment
 import kotlinx.coroutines.flow.Flow
 
 @Dao

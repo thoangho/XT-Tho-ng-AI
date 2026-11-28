@@ -42,7 +42,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.content.FileProvider
-import com.example.data.model.SubtitleSegment
+import com.aistudio.dubstudio.vmqxrt.model.SubtitleSegment
 import com.example.data.model.VideoProject
 import com.example.data.video.FFmpegOptions
 import com.example.ui.theme.StudioAmber

@@ -1,6 +1,6 @@
 package com.example.data.repository
 
-import com.example.data.model.SubtitleSegment
+import com.aistudio.dubstudio.vmqxrt.model.SubtitleSegment
 import com.example.data.network.TranslationService
 
 /**

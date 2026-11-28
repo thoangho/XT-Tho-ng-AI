@@ -5,6 +5,7 @@ import android.os.Bundle
 import android.speech.tts.TextToSpeech
 import android.speech.tts.UtteranceProgressListener
 import android.util.Log
+import com.aistudio.dubstudio.vmqxrt.model.SubtitleSegment
 import com.example.data.model.DubbingConfig
 import com.example.data.network.TranslationService
 import kotlinx.coroutines.Dispatchers
@@ -248,10 +249,10 @@ class VoiceDubbingService(private val context: Context) {
      * - Giải phóng RAM (System.gc()) và nghỉ ngắn (delay) sau mỗi lô để ngăn đơ app / văng app trên video dài 3 phút+
      */
     suspend fun synthesizeSegmentsInBatches(
-        segments: List<com.example.data.model.SubtitleSegment>,
+        segments: List<SubtitleSegment>,
         config: DubbingConfig,
         onProgress: (Float, String) -> Unit = { _, _ -> }
-    ): List<Pair<com.example.data.model.SubtitleSegment, File>> = withContext(Dispatchers.IO) {
+    ): List<Pair<SubtitleSegment, File>> = withContext(Dispatchers.IO) {
         if (segments.isEmpty()) return@withContext emptyList()
 
         val activeSegments = segments.filter { it.vietnameseText.isNotBlank() }
@@ -261,7 +262,7 @@ class VoiceDubbingService(private val context: Context) {
         val batches = activeSegments.chunked(batchSize)
         val totalBatches = batches.size
         val totalCount = activeSegments.size
-        val results = mutableListOf<Pair<com.example.data.model.SubtitleSegment, File>>()
+        val results = mutableListOf<Pair<SubtitleSegment, File>>()
 
         var processed = 0
 

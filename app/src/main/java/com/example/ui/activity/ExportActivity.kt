@@ -16,7 +16,7 @@ import android.widget.TextView
 import androidx.activity.ComponentActivity
 import androidx.lifecycle.lifecycleScope
 import com.example.R
-import com.example.data.model.SubtitleSegment
+import com.aistudio.dubstudio.vmqxrt.model.SubtitleSegment
 import com.example.data.model.VideoProject
 import com.example.data.video.FFmpegOptions
 import com.example.data.video.VideoExportService

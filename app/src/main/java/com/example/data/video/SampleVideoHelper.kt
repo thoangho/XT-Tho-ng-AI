@@ -3,7 +3,7 @@ package com.example.data.video
 import android.content.Context
 import android.util.Log
 import com.example.data.model.SampleVideoItem
-import com.example.data.model.SubtitleSegment
+import com.aistudio.dubstudio.vmqxrt.model.SubtitleSegment
 import com.example.data.model.VideoProject
 import java.io.File
 import java.io.FileOutputStream

@@ -1,8 +1,9 @@
 package com.example.data.network
 
 import android.util.Log
-import com.example.BuildConfig
-import com.example.data.model.SubtitleSegment
+import com.aistudio.dubstudio.vmqxrt.model.SubtitleSegment
+import com.aistudio.dubstudio.vmqxrt.network.FirebaseGeminiService
+import com.example.data.repository.TranslationRepository
 import com.example.data.subtitle.SubtitleFileService
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
@@ -33,12 +34,12 @@ object TranslationService {
     }
 
     fun hasConfiguredApiKey(userKey: String?): Boolean {
-        val keys = getEffectiveApiKeys(userKey)
-        return keys.isNotEmpty()
+        // Firebase AI Logic hoạt động trực tiếp không cần người dùng nhập API Key
+        return true
     }
 
     /**
-     * Lấy danh sách các API Key hợp lệ (kể cả nhiều key từ người dùng, SharedPreferences hoặc BuildConfig)
+     * Lấy danh sách các API Key tuỳ chọn do người dùng nhập (nếu muốn dùng key cá nhân dự phòng)
      */
     fun getEffectiveApiKeys(userKey: String?): List<String> {
         return ApiKeyManager.getActiveApiKeys(null, userKey)
@@ -144,8 +145,24 @@ object TranslationService {
         var currentTranslation: String? = null
         var engineUsed = "Google Neural Direct (Tốc độ cao)"
 
-        // PASS 1: Base AI translation with context injection and candidate keys fallback
-        if (effectiveKeys.isNotEmpty()) {
+        // PASS 1A: Firebase AI Logic (gemini-3.8-flash) - hoạt động trực tiếp không cần API Key
+        val firebaseResult = FirebaseGeminiService.translateSingleLine(
+            chineseText = trimmed,
+            videoTitle = videoTitle,
+            videoCategory = videoCategory
+        )
+        firebaseResult.onSuccess { rawText ->
+            val sanitized = TranslationRepository.sanitizeTranslatedSubtitles(rawText)
+            if (sanitized.isNotBlank()) {
+                currentTranslation = sanitized
+                engineUsed = "XThoáng AI (Firebase AI Logic - Gemini 3.8 Flash)"
+            }
+        }.onFailure { err ->
+            Log.w(TAG, "Firebase AI Logic single translation failed: ${err.message}")
+        }
+
+        // PASS 1B: Fallback sang key cá nhân nếu người dùng có cấu hình thêm
+        if (currentTranslation.isNullOrBlank() && effectiveKeys.isNotEmpty()) {
             try {
                 val geminiResult = tryTranslateWithGemini(
                     chineseText = trimmed,
@@ -156,10 +173,10 @@ object TranslationService {
                 )
                 if (!geminiResult.isNullOrBlank()) {
                     currentTranslation = geminiResult
-                    engineUsed = "XThoáng AI (Gemini Flash)"
+                    engineUsed = "XThoáng AI (Gemini 3.8 Flash)"
                 }
             } catch (e: Exception) {
-                Log.w(TAG, "Gemini failed: ${e.message}, falling back to Google Clients5...")
+                Log.w(TAG, "Custom Gemini key failed: ${e.message}, falling back to Google Clients5...")
             }
         }
 
@@ -342,11 +359,6 @@ object TranslationService {
         return translated
     }
 
-    private fun isGeminiConfigured(): Boolean {
-        val key = BuildConfig.GEMINI_API_KEY
-        return key.isNotBlank() && key != "MY_GEMINI_API_KEY"
-    }
-
     private fun tryTranslateGoogleClients5(chineseText: String): String? {
         return try {
             val encoded = URLEncoder.encode(chineseText, "UTF-8")
@@ -454,7 +466,7 @@ object TranslationService {
         val keysToTry = if (allCandidateKeys.isNotEmpty()) allCandidateKeys else listOf(apiKey)
         
         for ((idx, currentKey) in keysToTry.withIndex()) {
-            val url = "https://generativelanguage.googleapis.com/v1beta/models/gemini-1.5-flash:generateContent?key=$currentKey"
+            val url = "https://generativelanguage.googleapis.com/v1beta/models/gemini-3.8-flash:generateContent?key=$currentKey"
 
             val prompt = """
                 Bạn là chuyên gia dịch thuật và lồng tiếng video ngắn Douyin/TikTok sang Tiếng Việt cho hệ thống XThoáng AI.
@@ -568,12 +580,28 @@ object TranslationService {
 
             var batchTranslatedMap: Map<Int, String>? = null
 
-            // Tầng 1: Thử dịch lô bằng Gemini Batch JSON API với danh sách Keys và cơ chế Round-Robin / Fallback
-            if (effectiveKeys.isNotEmpty()) {
+            // Tầng 1A: Dịch lô bằng Firebase AI Logic (gemini-3.8-flash) - không cần API Key
+            val firebaseBatchResult = FirebaseGeminiService.translateBatch(
+                segments = batch,
+                videoTitle = videoTitle,
+                videoCategory = videoCategory
+            )
+            firebaseBatchResult.onSuccess { map ->
+                if (map.isNotEmpty()) {
+                    batchTranslatedMap = map.mapValues { (_, v) ->
+                        TranslationRepository.sanitizeTranslatedSubtitles(v)
+                    }
+                }
+            }.onFailure { err ->
+                Log.w(TAG, "Firebase AI Logic batch translation failed for batch $batchNumber: ${err.message}")
+            }
+
+            // Tầng 1B: Dự phòng bằng key cá nhân nếu người dùng có cấu hình thêm
+            if (batchTranslatedMap.isNullOrEmpty() && effectiveKeys.isNotEmpty()) {
                 try {
                     batchTranslatedMap = tryTranslateBatchGemini(batch, effectiveKeys.first(), videoTitle, videoCategory, effectiveKeys)
                 } catch (e: Exception) {
-                    Log.w(TAG, "Gemini Batch translation failed for batch $batchNumber: ${e.message}")
+                    Log.w(TAG, "Custom Gemini Batch translation failed for batch $batchNumber: ${e.message}")
                 }
             }
 
@@ -613,8 +641,7 @@ object TranslationService {
     }
 
     /**
-     * Bóc tách âm thanh video thành danh sách phụ đề (Speech-to-Text & Translation) qua Gemini 2.5 Flash Multimodal.
-     * Gửi luồng âm thanh thực tế được trích xuất từ video cùng prompt chuyên dụng lên Google AI Studio.
+     * Bóc tách âm thanh video thành danh sách phụ đề (Speech-to-Text & Translation) qua Firebase AI Logic (Gemini 3.8 Flash).
      */
     suspend fun transcribeAndTranslateAudioWithGemini(
         audioFile: java.io.File,
@@ -622,8 +649,31 @@ object TranslationService {
         videoTitle: String = "",
         projectId: String
     ): List<SubtitleSegment>? = withContext(Dispatchers.IO) {
+        if (!audioFile.exists() || audioFile.length() < 1000) {
+            return@withContext null
+        }
+
+        val firebaseAudioRes = FirebaseGeminiService.transcribeAndTranslateAudio(
+            audioFile = audioFile,
+            videoTitle = videoTitle,
+            projectId = projectId
+        )
+        firebaseAudioRes.getOrNull()?.let { segments ->
+            if (segments.isNotEmpty()) {
+                return@withContext segments.map { seg ->
+                    val sanitizedVi = TranslationRepository.sanitizeTranslatedSubtitles(seg.vietnameseText)
+                    val polishedVi = polishVietnameseDubbing(sanitizedVi, seg.originalChinese)
+                    val finalVi = verifyAndPreserveShortUtterances(seg.originalChinese, polishedVi)
+                    seg.copy(vietnameseText = sanitizeForTts(finalVi))
+                }
+            }
+        }
+        firebaseAudioRes.exceptionOrNull()?.let { err ->
+            Log.w(TAG, "Firebase AI Logic audio transcription failed: ${err.message}")
+        }
+
         val effectiveKeys = getEffectiveApiKeys(userApiKey)
-        if (effectiveKeys.isEmpty() || !audioFile.exists() || audioFile.length() < 1000) {
+        if (effectiveKeys.isEmpty()) {
             return@withContext null
         }
 
@@ -683,7 +733,7 @@ object TranslationService {
         }
 
         for ((idx, currentKey) in effectiveKeys.withIndex()) {
-            val url = "https://generativelanguage.googleapis.com/v1beta/models/gemini-1.5-flash:generateContent?key=$currentKey"
+            val url = "https://generativelanguage.googleapis.com/v1beta/models/gemini-3.8-flash:generateContent?key=$currentKey"
             val request = Request.Builder()
                 .url(url)
                 .post(jsonBody.toString().toRequestBody("application/json; charset=utf-8".toMediaType()))
@@ -811,7 +861,7 @@ object TranslationService {
         }
 
         for ((idx, currentKey) in keysToTry.withIndex()) {
-            val url = "https://generativelanguage.googleapis.com/v1beta/models/gemini-1.5-flash:generateContent?key=$currentKey"
+            val url = "https://generativelanguage.googleapis.com/v1beta/models/gemini-3.8-flash:generateContent?key=$currentKey"
             val request = Request.Builder()
                 .url(url)
                 .post(jsonBody.toString().toRequestBody("application/json; charset=utf-8".toMediaType()))

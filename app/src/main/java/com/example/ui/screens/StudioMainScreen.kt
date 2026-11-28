@@ -199,8 +199,8 @@ fun StudioMainScreen(
                     ) {
                         Icon(
                             imageVector = Icons.Default.Key,
-                            contentDescription = "Cài đặt API Key",
-                            tint = if (state.userApiKey.isNotBlank()) StudioGreen else StudioAmber,
+                            contentDescription = "Cài đặt Gemini AI (Firebase AI Logic đã kích hoạt)",
+                            tint = StudioGreen,
                             modifier = Modifier.size(16.dp)
                         )
                     }
@@ -741,7 +741,7 @@ fun StudioMainScreen(
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     Text(
-                        text = "Nhập một hoặc nhiều Google Gemini API Key (mỗi dòng một key hoặc phân cách bằng dấu phẩy) để kích hoạt cơ chế xoay vòng thông minh (Round-Robin). Nếu một key bị giới hạn 429 hoặc lỗi hạn ngạch, hệ thống sẽ tự động chuyển sang key tiếp theo mà không làm gián đoạn ứng dụng.",
+                        text = "Firebase AI Logic (Gemini 3.8 Flash) đã được tích hợp sẵn và hoạt động tự động mà KHÔNG cần nhập API Key. Bạn vẫn có thể nhập thêm Google Gemini API Key cá nhân (tuỳ chọn, mỗi dòng một key) làm nguồn dự phòng Round-Robin nếu muốn.",
                         color = Color.White.copy(alpha = 0.8f),
                         fontSize = 12.sp,
                         lineHeight = 17.sp

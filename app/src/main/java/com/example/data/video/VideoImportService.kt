@@ -7,7 +7,7 @@ import android.provider.OpenableColumns
 import android.util.Log
 import com.example.data.model.AspectRatio
 import com.example.data.model.MaskConfig
-import com.example.data.model.SubtitleSegment
+import com.aistudio.dubstudio.vmqxrt.model.SubtitleSegment
 import com.example.data.model.VideoProject
 import com.example.data.network.TranslationService
 import kotlinx.coroutines.Dispatchers

@@ -36,15 +36,8 @@ data class SubtitleConfig(
     val maxLines: Int = 2
 )
 
-data class DubbingConfig(
-    val voiceId: String = "vi-VN-HoaiMyNeural",
-    val voiceName: String = "Hoài Mỹ (Nữ - Miền Bắc)",
-    val isMale: Boolean = false,
-    val speechRate: Float = 0.9f,
-    val pitch: Float = 1.0f,
-    val originalAudioVolume: Float = 0.10f, // 10% BGM ducking
-    val dubVoiceVolume: Float = 1.0f       // 100% Vietnamese voice
-)
+typealias DubbingConfig = com.aistudio.dubstudio.vmqxrt.model.DubbingConfig
+
 
 @Entity(tableName = "video_projects")
 data class VideoProject(

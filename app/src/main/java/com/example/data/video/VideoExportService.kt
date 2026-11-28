@@ -25,7 +25,7 @@ import androidx.core.content.FileProvider
 import com.example.data.model.DubbingConfig
 import com.example.data.model.MaskConfig
 import com.example.data.model.SubtitleConfig
-import com.example.data.model.SubtitleSegment
+import com.aistudio.dubstudio.vmqxrt.model.SubtitleSegment
 import com.example.data.model.VideoProject
 import com.example.data.tts.VoiceDubbingService
 import kotlinx.coroutines.Dispatchers

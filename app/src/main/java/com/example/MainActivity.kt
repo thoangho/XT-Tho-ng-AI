@@ -2,6 +2,7 @@ package com.example
 
 import android.os.Bundle
 import android.view.WindowManager
+import android.widget.Toast
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
@@ -9,18 +10,28 @@ import androidx.activity.viewModels
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.ui.Modifier
 import androidx.lifecycle.lifecycleScope
+import com.aistudio.dubstudio.vmqxrt.data.ApiKeyManager
+import com.aistudio.dubstudio.vmqxrt.model.SubtitleSegment
+import com.aistudio.dubstudio.vmqxrt.network.GeminiAudioSubtitler
+import com.aistudio.dubstudio.vmqxrt.ui.adapter.SubtitleAdapter
 import com.example.ui.screens.StudioMainScreen
 import com.example.ui.theme.MyApplicationTheme
 import com.example.ui.viewmodel.StudioViewModel
+import com.example.util.configureAppCheck
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import java.io.File
 
 class MainActivity : ComponentActivity() {
     private val studioViewModel: StudioViewModel by viewModels()
+    val subtitleAdapter: SubtitleAdapter by lazy { SubtitleAdapter() }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        configureAppCheck(this, intent)
         enableEdgeToEdge()
 
         // 1. Khởi tạo ban đầu: Chưa có video đầu vào -> Ẩn hoàn toàn 2 nút 'Dịch Phụ Đề' & 'Xuất video'
@@ -132,6 +143,36 @@ class MainActivity : ComponentActivity() {
         runOnUiThread {
             window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
             window.clearFlags(WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE)
+        }
+    }
+
+    /**
+     * Bóc tách âm thanh và tạo phụ đề tự động bằng Gemini AI Multimodal
+     */
+    fun extractSubtitlesWithGemini(
+        videoFile: File,
+        videoTitle: String = "",
+        currentProjectId: String = ""
+    ) {
+        lifecycleScope.launch(Dispatchers.IO) {
+            val result = GeminiAudioSubtitler.defaultInstance.extractAudioAndGenerateSubtitles(
+                context = this@MainActivity,
+                audioOrVideoFile = videoFile,
+                userApiKey = ApiKeyManager.instance.getApiKey(),
+                videoTitle = videoTitle,
+                projectId = currentProjectId
+            )
+
+            withContext(Dispatchers.Main) {
+                result.onSuccess { segments ->
+                    // Cập nhật Adapter hiển thị phụ đề lên UI
+                    subtitleAdapter.submitList(segments)
+                    Toast.makeText(this@MainActivity, "Đã trích xuất ${segments.size} câu phụ đề thành công!", Toast.LENGTH_SHORT).show()
+                }.onFailure { error ->
+                    // Hướng dẫn người dùng hoặc hiển thị thông báo lỗi
+                    Toast.makeText(this@MainActivity, "Lỗi: ${error.message}", Toast.LENGTH_LONG).show()
+                }
+            }
         }
     }
 }
