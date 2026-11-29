@@ -1,6 +1,7 @@
 package com.example.data.network
 
 import android.util.Log
+import com.aistudio.dubstudio.vmqxrt.data.ApiKeyManager
 import com.aistudio.dubstudio.vmqxrt.model.SubtitleSegment
 import com.aistudio.dubstudio.vmqxrt.network.FirebaseGeminiService
 import com.example.data.repository.TranslationRepository
@@ -143,7 +144,8 @@ object TranslationService {
         val effectiveKeys = getEffectiveApiKeys(userApiKey)
         val effectiveKey = effectiveKeys.firstOrNull()
         var currentTranslation: String? = null
-        var engineUsed = "Google Neural Direct (Tốc độ cao)"
+        var engineUsed = ""
+        val tierErrors = mutableListOf<String>()
 
         // PASS 1A: Firebase AI Logic (gemini-3.8-flash) - hoạt động trực tiếp không cần API Key
         val firebaseResult = FirebaseGeminiService.translateSingleLine(
@@ -156,9 +158,13 @@ object TranslationService {
             if (sanitized.isNotBlank()) {
                 currentTranslation = sanitized
                 engineUsed = "XThoáng AI (Firebase AI Logic - Gemini 3.8 Flash)"
+            } else {
+                tierErrors.add("Firebase AI trả về nội dung rỗng")
             }
         }.onFailure { err ->
-            Log.w(TAG, "Firebase AI Logic single translation failed: ${err.message}")
+            val msg = err.localizedMessage ?: err.message ?: "Lỗi Firebase AI"
+            Log.w(TAG, "Firebase AI Logic single translation failed: $msg")
+            tierErrors.add("Firebase AI: $msg")
         }
 
         // PASS 1B: Fallback sang key cá nhân nếu người dùng có cấu hình thêm
@@ -174,13 +180,19 @@ object TranslationService {
                 if (!geminiResult.isNullOrBlank()) {
                     currentTranslation = geminiResult
                     engineUsed = "XThoáng AI (Gemini 3.8 Flash)"
+                } else {
+                    tierErrors.add("Key cá nhân Gemini không trả về kết quả")
                 }
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
             } catch (e: Exception) {
-                Log.w(TAG, "Custom Gemini key failed: ${e.message}, falling back to Google Clients5...")
+                val msg = e.localizedMessage ?: e.message ?: "Lỗi key cá nhân"
+                Log.w(TAG, "Custom Gemini key failed: $msg, falling back to Google Clients5...")
+                tierErrors.add("Key Gemini: $msg")
             }
         }
 
-        // Tầng 2: Google Clients5 Direct (Miễn phí 100%, không cần API Key, phản hồi tức thì, không bị chặn)
+        // Tầng 2: Google Clients5 Direct (nguồn dự phòng thật)
         if (currentTranslation.isNullOrBlank()) {
             val clients5Result = retryWithBackoff(maxRetries = 2) {
                 tryTranslateGoogleClients5(trimmed)
@@ -188,43 +200,65 @@ object TranslationService {
             if (!clients5Result.isNullOrBlank()) {
                 currentTranslation = clients5Result
                 engineUsed = "Google Neural Direct"
+            } else {
+                tierErrors.add("Google Clients5 thất bại")
             }
         }
 
-        // Tầng 3: MyMemory Translation API dự phòng
+        // Tầng 3: MyMemory Translation API dự phòng thật
         if (currentTranslation.isNullOrBlank()) {
             val myMemoryResult = tryTranslateMyMemory(trimmed)
             if (!myMemoryResult.isNullOrBlank()) {
                 currentTranslation = myMemoryResult
                 engineUsed = "MyMemory Engine"
+            } else {
+                tierErrors.add("MyMemory thất bại")
             }
         }
 
-        // Tầng 4: Google GTX Direct
+        // Tầng 4: Google GTX Direct dự phòng thật
         if (currentTranslation.isNullOrBlank()) {
             val gtxResult = tryTranslateGoogleGtx(trimmed)
             if (!gtxResult.isNullOrBlank()) {
                 currentTranslation = gtxResult
                 engineUsed = "Google GTX Direct"
+            } else {
+                tierErrors.add("Google GTX thất bại")
             }
         }
 
-        // Tầng 5: Từ điển lồng tiếng dự phòng offline
+        // Nếu TẤT CẢ nguồn dịch thật đều thất bại -> Không tạo bản dịch giả, trả về lỗi thật!
         if (currentTranslation.isNullOrBlank()) {
-            currentTranslation = fallbackDictionaryTranslate(trimmed)
-            engineUsed = "Từ điển lồng tiếng dự phòng"
+            val failureDetail = tierErrors.distinct().joinToString(" | ").ifBlank {
+                "Không thể kết nối tới bất kỳ máy chủ dịch thuật nào."
+            }
+            return@withContext TranslationResult(
+                vietnameseText = "",
+                engineUsed = "Thất bại",
+                isSuccess = false,
+                warning = "Mọi nguồn dịch AI và dự phòng đều thất bại: $failureDetail"
+            )
         }
 
         // PASS 2: Multi-Pass Polish & Localization (Văn phong lồng tiếng Việt Nam)
-        if (passCount >= 2 && currentTranslation.isNotBlank()) {
-            currentTranslation = polishVietnameseDubbing(currentTranslation, trimmed)
+        var polished = currentTranslation ?: ""
+        if (passCount >= 2 && polished.isNotBlank()) {
+            polished = polishVietnameseDubbing(polished, trimmed)
         }
 
-        // PASS 3: Short Segment & Exclamation Verification (Bảo toàn câu ngắn, tiếng đệm, không bỏ sót)
-        val finalResult = verifyAndPreserveShortUtterances(trimmed, currentTranslation)
+        // PASS 3: Short Segment & Exclamation Verification (Bảo toàn câu ngắn, tiếng đệm)
+        val finalResult = sanitizeForTts(verifyAndPreserveShortUtterances(trimmed, polished))
+        if (finalResult.isBlank()) {
+            return@withContext TranslationResult(
+                vietnameseText = "",
+                engineUsed = engineUsed.ifBlank { "Thất bại" },
+                isSuccess = false,
+                warning = "Kết quả dịch sau chuẩn hóa bị rỗng."
+            )
+        }
 
         TranslationResult(
-            vietnameseText = sanitizeForTts(finalResult),
+            vietnameseText = finalResult,
             engineUsed = engineUsed,
             isSuccess = true
         )
@@ -251,7 +285,11 @@ object TranslationService {
      */
     suspend fun getTranslationAlternatives(chineseText: String): List<String> = withContext(Dispatchers.IO) {
         val trimmed = chineseText.trim()
-        val base = translateAccuratelyMultiPass(trimmed, passCount = 2).vietnameseText
+        val baseRes = translateAccuratelyMultiPass(trimmed, passCount = 2)
+        if (!baseRes.isSuccess || baseRes.vietnameseText.isBlank()) {
+            return@withContext emptyList()
+        }
+        val base = baseRes.vietnameseText
         val alternatives = mutableListOf<String>()
         alternatives.add(base)
 
@@ -345,15 +383,14 @@ object TranslationService {
         SHORT_PHRASES_DICT[trimmedCn]?.let { return it }
 
         // 2. Check if original starts with a short exclamation: "哇", "等等", "对", "走"
+        if (translated.isBlank() || translated.matches(Regex("[\\p{Punct}\\s]+"))) {
+            return ""
+        }
+
         for ((cnExcl, vnExcl) in SHORT_EXCLAMATIONS) {
             if (trimmedCn.startsWith(cnExcl) && !translated.contains(vnExcl, ignoreCase = true)) {
                 return "$vnExcl, ${translated.replaceFirstChar { it.lowercase() }}"
             }
-        }
-
-        // 3. Prevent empty or punctuation-only outputs
-        if (translated.isBlank() || translated.matches(Regex("[\\p{Punct}\\s]+"))) {
-            return fallbackDictionaryTranslate(trimmedCn)
         }
 
         return translated
@@ -569,6 +606,9 @@ object TranslationService {
         val finalResults = mutableListOf<SubtitleSegment>()
 
         var processedCount = 0
+        var failedCount = 0
+        var lastErrorReason: String? = null
+        val nonBlankCount = cleanedSegments.count { it.originalChinese.isNotBlank() }
 
         batches.forEachIndexed { bIndex, batch ->
             val batchNumber = bIndex + 1
@@ -593,23 +633,29 @@ object TranslationService {
                     }
                 }
             }.onFailure { err ->
-                Log.w(TAG, "Firebase AI Logic batch translation failed for batch $batchNumber: ${err.message}")
+                lastErrorReason = err.localizedMessage ?: err.message
+                Log.w(TAG, "Firebase AI Logic batch translation failed for batch $batchNumber: $lastErrorReason")
             }
 
             // Tầng 1B: Dự phòng bằng key cá nhân nếu người dùng có cấu hình thêm
             if (batchTranslatedMap.isNullOrEmpty() && effectiveKeys.isNotEmpty()) {
                 try {
                     batchTranslatedMap = tryTranslateBatchGemini(batch, effectiveKeys.first(), videoTitle, videoCategory, effectiveKeys)
+                } catch (e: kotlinx.coroutines.CancellationException) {
+                    throw e
                 } catch (e: Exception) {
-                    Log.w(TAG, "Custom Gemini Batch translation failed for batch $batchNumber: ${e.message}")
+                    lastErrorReason = e.localizedMessage ?: e.message
+                    Log.w(TAG, "Custom Gemini Batch translation failed for batch $batchNumber: $lastErrorReason")
                 }
             }
 
-            // Tầng 2 -> 5: Dịch từng câu trong lô nếu Gemini không có hoặc lỗi
+            // Tầng 2 -> 4: Dịch từng câu trong lô bằng các nguồn dự phòng thật nếu Gemini Batch không có kết quả
             batch.forEachIndexed { idxInBatch, seg ->
                 val batchId = idxInBatch + 1
                 val rawVi = batchTranslatedMap?.get(batchId)
-                val finalVi = if (!rawVi.isNullOrBlank()) {
+                val finalVi: String = if (seg.originalChinese.isBlank()) {
+                    ""
+                } else if (!rawVi.isNullOrBlank()) {
                     val polished = polishVietnameseDubbing(rawVi, seg.originalChinese)
                     verifyAndPreserveShortUtterances(seg.originalChinese, polished)
                 } else {
@@ -620,7 +666,13 @@ object TranslationService {
                         videoTitle = videoTitle,
                         videoCategory = videoCategory
                     )
-                    multiPassRes.vietnameseText
+                    if (multiPassRes.isSuccess && multiPassRes.vietnameseText.isNotBlank()) {
+                        multiPassRes.vietnameseText
+                    } else {
+                        failedCount++
+                        lastErrorReason = multiPassRes.warning ?: lastErrorReason
+                        ""
+                    }
                 }
 
                 finalResults.add(seg.copy(vietnameseText = sanitizeForTts(finalVi), isEdited = false))
@@ -634,6 +686,12 @@ object TranslationService {
             // GIẢI PHÓNG BỘ NHỚ RAM NGAY SAU KHI HOÀN THÀNH MỖI LÔ
             System.gc()
             delay(80L)
+        }
+
+        if (failedCount > 0 && nonBlankCount > 0) {
+            throw TranslationException(
+                "Dịch thuật thất bại ở $failedCount/$nonBlankCount câu phụ đề sau khi đã thử Firebase AI Logic và toàn bộ nguồn dự phòng thật. Chi tiết: ${lastErrorReason ?: "Vui lòng kiểm tra kết nối mạng."}"
+            )
         }
 
         onProgress(1.0f, "Hoàn tất dịch thuật 100% cho $totalSegments câu phụ đề!")
@@ -934,67 +992,6 @@ object TranslationService {
         return null
     }
 
-    fun fallbackDictionaryTranslate(chinese: String): String {
-        val trimmed = chinese.trim()
-        // Direct match
-        SHORT_PHRASES_DICT[trimmed]?.let { return it }
-
-        var result = trimmed
-        // Replace known phrases and words
-        EXPANDED_DICTIONARY.forEach { (cn, vn) ->
-            if (result.contains(cn)) {
-                result = result.replace(cn, vn)
-            }
-        }
-        if (result != trimmed) return result
-
-        // Character and common word level transliteration
-        val sb = StringBuilder()
-        var i = 0
-        while (i < trimmed.length) {
-            var matched = false
-            // Check 3-char word
-            if (i + 3 <= trimmed.length) {
-                val sub3 = trimmed.substring(i, i + 3)
-                COMMON_VOCAB_MAP[sub3]?.let {
-                    if (sb.isNotEmpty()) sb.append(" ")
-                    sb.append(it)
-                    i += 3
-                    matched = true
-                }
-            }
-            // Check 2-char word
-            if (!matched && i + 2 <= trimmed.length) {
-                val sub2 = trimmed.substring(i, i + 2)
-                COMMON_VOCAB_MAP[sub2]?.let {
-                    if (sb.isNotEmpty()) sb.append(" ")
-                    sb.append(it)
-                    i += 2
-                    matched = true
-                }
-            }
-            // Check 1-char
-            if (!matched) {
-                val ch = trimmed[i].toString()
-                val vn = COMMON_VOCAB_MAP[ch] ?: SINO_VIETNAMESE_MAP[ch]
-                if (vn != null) {
-                    if (sb.isNotEmpty()) sb.append(" ")
-                    sb.append(vn)
-                } else {
-                    sb.append(ch)
-                }
-                i += 1
-            }
-        }
-
-        val converted = sb.toString().trim()
-        return if (converted.isNotBlank() && converted != trimmed) {
-            converted.replace(Regex("\\s+([,!.?:;])"), "$1")
-        } else {
-            "Phân đoạn thoại: $trimmed"
-        }
-    }
-
     // High-frequency short utterances (1-8 chars) ensuring ZERO skipped short segments
     private val SHORT_PHRASES_DICT = mapOf(
         "哇！" to "Oa!",
@@ -1080,50 +1077,6 @@ object TranslationService {
         "YYDS" to "đỉnh của chóp",
         "破防" to "cay cú",
         "抠出三室一厅" to "muốn độn thổ"
-    )
-
-    // Đã xóa sạch toàn bộ các câu thoại mẫu cứng, không giữ câu mẫu trong mã nguồn
-    private val EXPANDED_DICTIONARY = emptyMap<String, String>()
-
-    private val COMMON_VOCAB_MAP = mapOf(
-        "欢迎" to "chào mừng", "来到" to "đến với", "今天" to "hôm nay", "明天" to "ngày mai",
-        "昨天" to "hôm qua", "我们" to "chúng mình", "你们" to "các bạn", "他们" to "họ",
-        "大家" to "cả nhà", "朋友" to "bạn bè", "分享" to "chia sẻ", "视频" to "video",
-        "喜欢" to "thích", "好看" to "đẹp", "很好" to "rất tốt", "非常" to "vô cùng",
-        "特别" to "đặc biệt", "超级" to "siêu", "怎么" to "làm sao", "什么" to "cái gì",
-        "为什么" to "tại sao", "这个" to "cái này", "那个" to "cái đó", "这里" to "ở đây",
-        "那里" to "ở đó", "可以" to "có thể", "不要" to "đừng", "没有" to "không có",
-        "如果" to "nếu như", "但是" to "nhưng mà", "因为" to "bởi vì", "所以" to "cho nên",
-        "感觉" to "cảm thấy", "觉得" to "nghĩ rằng", "手机" to "điện thoại", "体验" to "trải nghiệm",
-        "美食" to "món ngon", "吃饭" to "ăn cơm", "工作" to "công việc", "生活" to "cuộc sống",
-        "开始" to "bắt đầu", "结束" to "kết thúc", "一起" to "cùng nhau", "现在" to "bây giờ",
-        "马上" to "ngay lập tức", "已经" to "đã", "正在" to "đang", "想要" to "muốn",
-        "希望" to "hy vọng", "发现" to "phát hiện", "记得" to "nhớ", "关注" to "theo dõi",
-        "收藏" to "lưu lại", "转发" to "chia sẻ", "评论" to "bình luận", "回复" to "trả lời",
-        "介绍" to "giới thiệu", "准备" to "chuẩn bị", "简单" to "đơn giản", "容易" to "dễ dàng",
-        "麻烦" to "phiền phức", "问题" to "vấn đề", "方法" to "phương pháp", "技巧" to "mẹo nhỏ",
-        "精彩" to "đặc sắc", "有趣" to "thú vị", "开心" to "vui vẻ", "难过" to "buồn bã",
-        "漂亮" to "xinh xắn", "帅气" to "bảnh bao", "可爱" to "dễ thương", "厉害" to "lợi hại",
-        "聪明" to "thông minh", "努力" to "nỗ lực", "加油" to "cố lên", "恭喜" to "chúc mừng",
-        "谢谢" to "cảm ơn", "再见" to "hẹn gặp lại", "对不起" to "xin lỗi", "没关系" to "không sao"
-    )
-
-    private val SINO_VIETNAMESE_MAP = mapOf(
-        "我" to "tôi", "你" to "bạn", "他" to "anh ấy", "她" to "cô ấy", "它" to "nó",
-        "们" to "các", "的" to "của", "了" to "rồi", "是" to "là", "在" to "ở",
-        "有" to "có", "不" to "không", "这" to "này", "那" to "đó", "好" to "tốt",
-        "大" to "lớn", "小" to "nhỏ", "多" to "nhiều", "少" to "ít", "很" to "rất",
-        "太" to "quá", "都" to "đều", "也" to "cũng", "和" to "và", "跟" to "cùng",
-        "看" to "xem", "听" to "nghe", "说" to "nói", "做" to "làm", "买" to "mua",
-        "卖" to "bán", "吃" to "ăn", "喝" to "uống", "去" to "đi", "来" to "đến",
-        "想" to "nghĩ", "要" to "cần", "能" to "thể", "会" to "biết", "给" to "cho",
-        "让" to "để", "叫" to "kêu", "问" to "hỏi", "答" to "đáp", "笑" to "cười",
-        "哭" to "khóc", "走" to "đi", "跑" to "chạy", "进" to "vào", "出" to "ra",
-        "高" to "cao", "低" to "thấp", "长" to "dài", "短" to "ngắn", "快" to "nhanh",
-        "慢" to "chậm", "新" to "mới", "旧" to "cũ", "红" to "đỏ", "白" to "trắng",
-        "黑" to "đen", "美" to "đẹp", "真" to "thật", "假" to "giả", "对" to "đúng",
-        "错" to "sai", "人" to "người", "家" to "nhà", "天" to "ngày", "年" to "năm",
-        "月" to "tháng", "日" to "ngày", "点" to "điểm", "分" to "phút", "秒" to "giây"
     )
 }
 

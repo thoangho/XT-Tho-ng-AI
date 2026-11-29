@@ -1,0 +1,119 @@
+{
+  "entities": {
+    "UserProfile": {
+      "title": "UserProfile",
+      "description": "Authenticated user profile metadata stored in Firestore.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string", "description": "Firebase Auth UID matching document ID." },
+        "displayName": { "type": "string", "description": "User display name from Google Sign-In." },
+        "email": { "type": "string", "description": "Optional user email from Google Sign-In." },
+        "createdAt": { "type": "string", "format": "date-time", "description": "Server timestamp via FieldValue.serverTimestamp()." },
+        "updatedAt": { "type": "string", "format": "date-time", "description": "Server timestamp via FieldValue.serverTimestamp()." }
+      },
+      "required": ["userId", "displayName", "createdAt", "updatedAt"]
+    },
+    "CloudProject": {
+      "title": "CloudProject",
+      "description": "Video translation and dubbing project synced to Firestore.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string", "description": "Owner Firebase Auth UID." },
+        "title": { "type": "string", "description": "Project display title." },
+        "videoUri": { "type": "string", "description": "Source video URI or path reference." },
+        "durationMs": { "type": "integer", "description": "Video duration in milliseconds." },
+        "aspectRatio": {
+          "type": "string",
+          "enum": ["VERTICAL_9_16", "HORIZONTAL_16_9", "SQUARE_1_1"],
+          "description": "Video aspect ratio enum name."
+        },
+        "translationEngine": {
+          "type": "string",
+          "enum": ["GOOGLE_GTX", "GEMINI_FLASH", "MULTI_TIER_FAILSAFE"],
+          "description": "Selected translation engine enum name."
+        },
+        "voiceId": { "type": "string", "description": "Neural TTS voice identifier." },
+        "voiceName": { "type": "string", "description": "Human-readable TTS voice label." },
+        "speechRate": { "type": "number", "description": "Dubbing speech speed multiplier." },
+        "pitch": { "type": "number", "description": "Dubbing pitch multiplier." },
+        "originalAudioVolume": { "type": "number", "description": "Original audio ducking volume (0.0 - 1.0)." },
+        "dubVoiceVolume": { "type": "number", "description": "Dubbed voice volume (0.0 - 2.0)." },
+        "maskYPercent": { "type": "number", "description": "Subtitle mask vertical offset percent." },
+        "maskHeightPercent": { "type": "number", "description": "Subtitle mask height percent." },
+        "maskOpacity": { "type": "number", "description": "Subtitle mask opacity (0.0 - 1.0)." },
+        "subtitleFontSizeSp": { "type": "integer", "description": "Subtitle font size in sp." },
+        "sample": { "type": "boolean", "description": "Whether project came from built-in samples." },
+        "segmentCount": { "type": "integer", "description": "Number of subtitle segments synced." },
+        "createdAt": { "type": "string", "format": "date-time", "description": "Server timestamp via FieldValue.serverTimestamp()." },
+        "updatedAt": { "type": "string", "format": "date-time", "description": "Server timestamp via FieldValue.serverTimestamp()." }
+      },
+      "required": [
+        "userId",
+        "title",
+        "videoUri",
+        "durationMs",
+        "aspectRatio",
+        "translationEngine",
+        "voiceId",
+        "voiceName",
+        "speechRate",
+        "pitch",
+        "originalAudioVolume",
+        "dubVoiceVolume",
+        "maskYPercent",
+        "maskHeightPercent",
+        "maskOpacity",
+        "subtitleFontSizeSp",
+        "sample",
+        "segmentCount",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "CloudSubtitleSegment": {
+      "title": "CloudSubtitleSegment",
+      "description": "Individual subtitle segment belonging to a synced CloudProject.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string", "description": "Denormalized owner Firebase Auth UID." },
+        "projectId": { "type": "string", "description": "Parent project document ID." },
+        "indexNumber": { "type": "integer", "description": "1-based subtitle sequence index." },
+        "startTimeMs": { "type": "integer", "description": "Start timestamp in milliseconds." },
+        "endTimeMs": { "type": "integer", "description": "End timestamp in milliseconds." },
+        "originalChinese": { "type": "string", "description": "Original source subtitle text." },
+        "vietnameseText": { "type": "string", "description": "Translated Vietnamese text." },
+        "edited": { "type": "boolean", "description": "Whether manually edited." },
+        "approved": { "type": "boolean", "description": "Whether approved for dubbing/export." },
+        "createdAt": { "type": "string", "format": "date-time", "description": "Server timestamp via FieldValue.serverTimestamp()." },
+        "updatedAt": { "type": "string", "format": "date-time", "description": "Server timestamp via FieldValue.serverTimestamp()." }
+      },
+      "required": [
+        "userId",
+        "projectId",
+        "indexNumber",
+        "startTimeMs",
+        "endTimeMs",
+        "originalChinese",
+        "vietnameseText",
+        "edited",
+        "approved",
+        "createdAt",
+        "updatedAt"
+      ]
+    }
+  },
+  "firestore": {
+    "/users/{userId}": {
+      "schema": { "$ref": "#/entities/UserProfile" },
+      "description": "Private user profile isolated to the authenticated Google user."
+    },
+    "/users/{userId}/projects/{projectId}": {
+      "schema": { "$ref": "#/entities/CloudProject" },
+      "description": "User-owned video translation and dubbing projects."
+    },
+    "/users/{userId}/projects/{projectId}/segments/{segmentId}": {
+      "schema": { "$ref": "#/entities/CloudSubtitleSegment" },
+      "description": "Subtitle segments belonging to a user's project."
+    }
+  }
+}

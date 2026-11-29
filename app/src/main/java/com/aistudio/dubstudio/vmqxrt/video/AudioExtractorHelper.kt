@@ -31,14 +31,24 @@ object AudioExtractorHelper {
      * Bóc tách luồng âm thanh từ tệp video MP4/MOV/MKV thành tệp Audio M4A/AAC chuẩn.
      * Sử dụng @SuppressLint("WrongConstant") cho cờ bufferInfo và dọn dẹp file tạm khi lỗi.
      */
-    @SuppressLint("WrongConstant")
     suspend fun extractAudioFromVideo(
         context: Context,
         videoFile: File
-    ): ExtractedAudioResult? = withContext(Dispatchers.IO) {
+    ): ExtractedAudioResult? = extractAudioFromVideoWithResult(context, videoFile).getOrNull()
+
+    /**
+     * Bóc tách luồng âm thanh từ tệp video MP4/MOV/MKV thành tệp Audio M4A/AAC chuẩn.
+     * Trả về Result chứa lỗi thật nếu tệp nguồn thiếu hoặc video không có track âm thanh.
+     */
+    @SuppressLint("WrongConstant")
+    suspend fun extractAudioFromVideoWithResult(
+        context: Context,
+        videoFile: File
+    ): Result<ExtractedAudioResult> = withContext(Dispatchers.IO) {
         if (!videoFile.exists() || videoFile.length() < 1000) {
-            Log.e(TAG, "Tệp video không tồn tại hoặc dung lượng quá nhỏ: ${videoFile.absolutePath}")
-            return@withContext null
+            val msg = "Tệp video không tồn tại hoặc dung lượng quá nhỏ: ${videoFile.absolutePath}"
+            Log.e(TAG, msg)
+            return@withContext Result.failure(IllegalStateException(msg))
         }
 
         var extractor: MediaExtractor? = null
@@ -65,8 +75,9 @@ object AudioExtractorHelper {
             }
 
             if (audioTrackIndex == -1 || audioFormat == null) {
-                Log.w(TAG, "Video không chứa luồng âm thanh (Video không tiếng)")
-                return@withContext null
+                val msg = "Video không chứa luồng âm thanh (video câm / không có audio track)."
+                Log.w(TAG, msg)
+                return@withContext Result.failure(IllegalStateException(msg))
             }
 
             val durationUs = if (audioFormat.containsKey(MediaFormat.KEY_DURATION)) {
@@ -114,19 +125,21 @@ object AudioExtractorHelper {
             if (outputFile.exists() && outputFile.length() > 1024 && totalBytesRead > 0) {
                 Log.d(TAG, "Trích xuất audio thành công: ${outputFile.absolutePath} (${outputFile.length()} bytes)")
                 isSuccess = true
-                ExtractedAudioResult(
-                    audioFile = outputFile,
-                    durationMs = durationUs / 1000L,
-                    sampleRate = sampleRate,
-                    channelCount = channelCount,
-                    hasSpeechCandidate = true
+                Result.success(
+                    ExtractedAudioResult(
+                        audioFile = outputFile,
+                        durationMs = durationUs / 1000L,
+                        sampleRate = sampleRate,
+                        channelCount = channelCount,
+                        hasSpeechCandidate = true
+                    )
                 )
             } else {
-                null
+                Result.failure(IllegalStateException("Tệp âm thanh trích xuất bị rỗng hoặc không đọc được dữ liệu."))
             }
         } catch (e: Exception) {
             Log.e(TAG, "Lỗi khi trích xuất âm thanh từ video: ${e.message}", e)
-            null
+            Result.failure(IllegalStateException("Lỗi trích xuất âm thanh: ${e.localizedMessage ?: e.message}", e))
         } finally {
             try { extractor?.release() } catch (_: Exception) {}
             try { muxer?.release() } catch (_: Exception) {}

@@ -28,6 +28,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.CheckCircle
+import androidx.compose.material.icons.filled.CloudSync
 import androidx.compose.material.icons.filled.FileDownload
 import androidx.compose.material.icons.filled.Key
 import androidx.compose.material.icons.filled.Layers
@@ -76,8 +77,10 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.data.model.AspectRatio
 import com.example.ui.components.BatteryIndicatorBadge
+import com.example.ui.components.CloudSyncDialog
 import com.example.ui.components.LowBatteryWarningBanner
 import com.example.ui.components.LowBatteryExportWarningDialog
 import com.example.ui.components.ExportStudioCard
@@ -97,18 +100,26 @@ import com.example.ui.theme.StudioGreen
 import com.example.ui.theme.StudioPurple
 import com.example.ui.theme.StudioPurpleLight
 import com.example.ui.theme.StudioSurfaceCard
+import com.example.ui.viewmodel.CloudActionState
+import com.example.ui.viewmodel.CloudSyncViewModel
+import com.example.ui.viewmodel.CloudUiState
 import com.example.ui.viewmodel.StudioViewModel
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun StudioMainScreen(
     viewModel: StudioViewModel,
+    cloudSyncViewModel: CloudSyncViewModel? = null,
+    userDisplayName: String? = null,
+    userEmail: String? = null,
+    onSignOut: (() -> Unit)? = null,
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
     val state by viewModel.uiState.collectAsState()
     val snackbarHostState = remember { SnackbarHostState() }
     var showSamplePicker by remember { mutableStateOf(false) }
+    var showCloudSyncDialog by remember { mutableStateOf(false) }
 
     // System Video File Picker (GetContent contract: works universally on ALL Android versions & devices)
     val getContentVideoLauncher = rememberLauncherForActivityResult(
@@ -192,6 +203,23 @@ fun StudioMainScreen(
                     }
                 },
                 actions = {
+                    if (cloudSyncViewModel != null) {
+                        IconButton(
+                            onClick = {
+                                cloudSyncViewModel.clearMessages()
+                                showCloudSyncDialog = true
+                            },
+                            modifier = Modifier.size(32.dp).testTag("cloud_sync_button")
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.CloudSync,
+                                contentDescription = "Đồng bộ Cloud Firestore",
+                                tint = StudioCyan,
+                                modifier = Modifier.size(16.dp)
+                            )
+                        }
+                    }
+
                     // API Key Setting Icon Button
                     IconButton(
                         onClick = { viewModel.openApiKeyDialog() },
@@ -912,6 +940,7 @@ fun StudioMainScreen(
             progress = state.processingProgress,
             logs = state.processingLogs,
             onDismiss = { viewModel.dismissProcessingDialog() },
+            onCancel = { viewModel.cancelProcessing() },
             batteryInfo = state.batteryInfo
         )
     }
@@ -972,6 +1001,39 @@ fun StudioMainScreen(
             statusMessage = state.ffmpegStatusMessage,
             onCancel = { viewModel.cancelFFmpegRendering() },
             batteryInfo = state.batteryInfo
+        )
+    }
+
+    if (showCloudSyncDialog && cloudSyncViewModel != null) {
+        val cloudProjectsState by cloudSyncViewModel.projectsState.collectAsStateWithLifecycle()
+        val cloudActionState by cloudSyncViewModel.actionState.collectAsStateWithLifecycle()
+        CloudSyncDialog(
+            userDisplayName = userDisplayName,
+            userEmail = userEmail,
+            activeProject = state.activeProject,
+            segmentCount = state.segments.size,
+            projectsState = cloudProjectsState,
+            actionState = cloudActionState,
+            onSyncCurrentProject = {
+                val proj = state.activeProject
+                if (proj != null) {
+                    cloudSyncViewModel.syncProject(proj, state.segments)
+                }
+            },
+            onRestoreCloudProject = { cloudProj ->
+                cloudSyncViewModel.loadCloudSegments(cloudProj) { loadedProj, loadedSegs ->
+                    viewModel.restoreFromCloudProject(loadedProj, loadedSegs)
+                    showCloudSyncDialog = false
+                }
+            },
+            onDeleteCloudProject = { cloudProj ->
+                cloudSyncViewModel.deleteCloudProject(cloudProj)
+            },
+            onSignOut = {
+                showCloudSyncDialog = false
+                onSignOut?.invoke()
+            },
+            onDismiss = { showCloudSyncDialog = false }
         )
     }
 }

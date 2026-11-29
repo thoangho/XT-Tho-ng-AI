@@ -24,12 +24,15 @@ import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Memory
 import androidx.compose.material.icons.filled.Terminal
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -60,6 +63,7 @@ fun ProcessingProgressDialog(
     progress: Float,
     logs: List<String>,
     onDismiss: () -> Unit,
+    onCancel: () -> Unit = onDismiss,
     title: String = "Tiến trình Dịch Phụ Đề AI (Độc lập)",
     subtitle: String = "Bóc tách & Dịch thuật -> Tự động lưu .SRT/.TXT",
     totalStages: Int = 2,
@@ -275,15 +279,39 @@ fun ProcessingProgressDialog(
                     }
                 }
 
-                // Completion Button
+                // Completion or Cancel Button
                 if (progress >= 1.0f) {
                     Button(
                         onClick = onDismiss,
-                        modifier = Modifier.fillMaxWidth(),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(min = 48.dp)
+                            .testTag("complete_processing_button"),
                         colors = ButtonDefaults.buttonColors(containerColor = StudioCyan, contentColor = StudioBgDark),
                         shape = RoundedCornerShape(10.dp)
                     ) {
                         Text("Mở bản thành phẩm", fontWeight = FontWeight.Bold)
+                    }
+                } else {
+                    OutlinedButton(
+                        onClick = onCancel,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(min = 48.dp)
+                            .testTag("cancel_processing_button"),
+                        colors = ButtonDefaults.outlinedButtonColors(
+                            contentColor = Color(0xFFFF5252)
+                        ),
+                        border = BorderStroke(1.dp, Color(0xFFFF5252).copy(alpha = 0.7f)),
+                        shape = RoundedCornerShape(10.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.Close,
+                            contentDescription = "Hủy",
+                            modifier = Modifier.size(16.dp)
+                        )
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text("Hủy", fontWeight = FontWeight.SemiBold)
                     }
                 }
             }

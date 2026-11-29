@@ -2,7 +2,7 @@ package com.example.data.local
 
 import androidx.room.TypeConverter
 import com.example.data.model.AspectRatio
-import com.example.data.model.DubbingConfig
+import com.aistudio.dubstudio.vmqxrt.model.DubbingConfig
 import com.example.data.model.MaskConfig
 import com.example.data.model.SubtitleConfig
 import com.example.data.model.TranslationEngine

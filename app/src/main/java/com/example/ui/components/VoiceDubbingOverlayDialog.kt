@@ -75,15 +75,13 @@ fun VoiceDubbingOverlayDialog(
 ) {
     val context = LocalContext.current
 
-    // Tự động kích hoạt FLAG_KEEP_SCREEN_ON & FLAG_NOT_TOUCHABLE khi bắt đầu, gỡ cờ khi kết thúc/hủy
+    // Tự động kích hoạt FLAG_KEEP_SCREEN_ON khi bắt đầu, gỡ cờ khi kết thúc/hủy
     DisposableEffect(Unit) {
         val window = (context as? Activity)?.window
         window?.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
-        window?.addFlags(WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE)
 
         onDispose {
             window?.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
-            window?.clearFlags(WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE)
         }
     }
 
@@ -254,7 +252,7 @@ fun VoiceDubbingOverlayDialog(
                                 modifier = Modifier.size(16.dp)
                             )
                             Text(
-                                text = "Màn hình luôn sáng & Chặn chạm để tránh bấm nhầm",
+                                text = "Màn hình luôn sáng trong khi tạo lồng tiếng",
                                 color = StudioCyan,
                                 fontSize = 11.sp,
                                 fontWeight = FontWeight.Medium

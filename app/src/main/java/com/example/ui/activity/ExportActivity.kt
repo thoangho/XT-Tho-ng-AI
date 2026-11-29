@@ -209,10 +209,10 @@ class ExportActivity : ComponentActivity() {
                 isRendering = false
                 hideRenderOverlay()
                 onError("Đã hủy tiến trình xuất video.")
-            } catch (e: Exception) {
+            } catch (t: Throwable) {
                 isRendering = false
                 hideRenderOverlay()
-                onError(e.localizedMessage ?: "Lỗi trong quá trình render video")
+                onError(t.localizedMessage ?: t.message ?: "Lỗi trong quá trình render video")
             }
         }
     }

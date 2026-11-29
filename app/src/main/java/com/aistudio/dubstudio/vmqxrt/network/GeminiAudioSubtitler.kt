@@ -5,7 +5,7 @@ import android.util.Log
 import com.aistudio.dubstudio.vmqxrt.data.ApiKeyManager
 import com.aistudio.dubstudio.vmqxrt.model.SubtitleSegment
 import com.example.data.network.TranslationService
-import com.example.data.video.AudioExtractorHelper
+import com.aistudio.dubstudio.vmqxrt.video.AudioExtractorHelper
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.io.File
@@ -46,11 +46,11 @@ class GeminiAudioSubtitler(
             audioOrVideoFile
         } else {
             Log.d(TAG, "Đang bóc tách âm thanh từ video: ${audioOrVideoFile.name}...")
-            val audioResult = AudioExtractorHelper.extractAudioFromVideo(context, audioOrVideoFile)
-            if (audioResult == null || !audioResult.audioFile.exists()) {
-                return@withContext Result.failure(IllegalStateException("Không thể trích xuất luồng âm thanh từ video."))
+            val audioRes = AudioExtractorHelper.extractAudioFromVideoWithResult(context, audioOrVideoFile)
+            val extracted = audioRes.getOrElse { err ->
+                return@withContext Result.failure(err)
             }
-            audioResult.audioFile
+            extracted.audioFile
         }
 
         generateSubtitlesFromAudioFile(

@@ -8,16 +8,33 @@ import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.viewModels
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
+import androidx.credentials.CredentialManager
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.lifecycleScope
+import androidx.lifecycle.viewmodel.compose.viewModel
 import com.aistudio.dubstudio.vmqxrt.data.ApiKeyManager
 import com.aistudio.dubstudio.vmqxrt.model.SubtitleSegment
 import com.aistudio.dubstudio.vmqxrt.network.GeminiAudioSubtitler
 import com.aistudio.dubstudio.vmqxrt.ui.adapter.SubtitleAdapter
+import com.example.ui.auth.AuthScreen
+import com.example.ui.auth.attemptAutoSignIn
+import com.example.ui.auth.authStateFlow
+import com.example.ui.auth.signOut
 import com.example.ui.screens.StudioMainScreen
 import com.example.ui.theme.MyApplicationTheme
+import com.example.ui.viewmodel.CloudSyncViewModel
 import com.example.ui.viewmodel.StudioViewModel
 import com.example.util.configureAppCheck
+import com.google.firebase.Firebase
+import com.google.firebase.auth.auth
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
@@ -37,15 +54,14 @@ class MainActivity : ComponentActivity() {
         // 1. Khởi tạo ban đầu: Chưa có video đầu vào -> Ẩn hoàn toàn 2 nút 'Dịch Phụ Đề' & 'Xuất video'
         updateActionButtonVisibility(hasVideo = false)
 
-        // 2. Bảo vệ tiến trình Lồng tiếng AI:
-        // Khi tiến trình bắt đầu: Bật FLAG_NOT_TOUCHABLE (chặn chạm màn hình) và FLAG_KEEP_SCREEN_ON (giữ sáng màn hình)
-        // Khi hoàn tất hoặc thất bại: Tắt các cờ Window Flags
+        // 2. Bảo vệ tiến trình xử lý:
+        // Chỉ giữ FLAG_KEEP_SCREEN_ON khi đang xử lý; không khóa chạm (FLAG_NOT_TOUCHABLE).
         lifecycleScope.launch {
             studioViewModel.uiState
-                .map { it.isDubbingGenerating }
+                .map { it.isProcessing || it.isDubbingGenerating || it.isRenderingFFmpeg || it.isRetranslatingAll }
                 .distinctUntilChanged()
-                .collect { isGenerating ->
-                    if (isGenerating) {
+                .collect { isActiveProcessing ->
+                    if (isActiveProcessing) {
                         enableDubbingProtectionMode()
                     } else {
                         disableDubbingProtectionMode()
@@ -55,8 +71,55 @@ class MainActivity : ComponentActivity() {
 
         setContent {
             MyApplicationTheme {
+                AppContent(studioViewModel = studioViewModel)
+            }
+        }
+    }
+
+    @Composable
+    private fun AppContent(studioViewModel: StudioViewModel) {
+        val context = LocalContext.current
+        val scope = rememberCoroutineScope()
+        val credentialManager = remember(context) { CredentialManager.create(context) }
+        val auth = remember { Firebase.auth }
+        val currentUser by auth.authStateFlow()
+            .collectAsStateWithLifecycle(initialValue = auth.currentUser)
+
+        LaunchedEffect(Unit) {
+            if (auth.currentUser == null) {
+                attemptAutoSignIn(
+                    context = context,
+                    credentialManager = credentialManager,
+                    onAuthSuccess = {},
+                    onUnauthenticated = {},
+                    scope = scope
+                )
+            }
+        }
+
+        val user = currentUser
+        if (user == null) {
+            AuthScreen(
+                onAuthSuccess = {},
+                modifier = Modifier.fillMaxSize()
+            )
+        } else {
+            key(user.uid) {
+                val cloudSyncViewModel: CloudSyncViewModel = viewModel(
+                    key = user.uid,
+                    factory = CloudSyncViewModel.factory(user.uid)
+                )
                 StudioMainScreen(
                     viewModel = studioViewModel,
+                    cloudSyncViewModel = cloudSyncViewModel,
+                    userDisplayName = user.displayName,
+                    userEmail = user.email,
+                    onSignOut = {
+                        signOut(
+                            credentialManager = credentialManager,
+                            scope = scope
+                        )
+                    },
                     modifier = Modifier.fillMaxSize()
                 )
             }
@@ -64,24 +127,19 @@ class MainActivity : ComponentActivity() {
     }
 
     /**
-     * Bật Chế độ Bảo vệ Lồng tiếng AI:
-     * - FLAG_NOT_TOUCHABLE: Chặn bấm nhầm màn hình
-     * - FLAG_KEEP_SCREEN_ON: Giữ màn hình luôn sáng trong suốt quá trình tạo TTS
+     * Bật giữ sáng màn hình khi đang xử lý (FLAG_KEEP_SCREEN_ON).
      */
     fun enableDubbingProtectionMode() {
         runOnUiThread {
-            window.addFlags(WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE)
             window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         }
     }
 
     /**
-     * Tắt Chế độ Bảo vệ Lồng tiếng AI:
-     * - Gỡ bỏ FLAG_NOT_TOUCHABLE và FLAG_KEEP_SCREEN_ON
+     * Tắt giữ sáng màn hình khi tiến trình kết thúc hoặc bị hủy.
      */
     fun disableDubbingProtectionMode() {
         runOnUiThread {
-            window.clearFlags(WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE)
             window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         }
     }
@@ -123,26 +181,20 @@ class MainActivity : ComponentActivity() {
     }
 
     /**
-     * Kích hoạt Chế độ Bảo vệ Render Video:
-     * 1. Giữ màn hình luôn sáng (FLAG_KEEP_SCREEN_ON)
-     * 2. Vô hiệu hóa thao tác chạm trên Activity (FLAG_NOT_TOUCHABLE)
+     * Kích hoạt giữ sáng màn hình khi Render Video (FLAG_KEEP_SCREEN_ON).
      */
     fun enableRenderProtectionMode() {
         runOnUiThread {
             window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
-            window.addFlags(WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE)
         }
     }
 
     /**
-     * Gỡ bỏ Chế độ Bảo vệ Render Video:
-     * 1. Tắt giữ sáng màn hình
-     * 2. Mở lại tương tác chạm bình thường
+     * Gỡ bỏ giữ sáng màn hình sau khi Render Video kết thúc.
      */
     fun disableRenderProtectionMode() {
         runOnUiThread {
             window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
-            window.clearFlags(WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE)
         }
     }
 

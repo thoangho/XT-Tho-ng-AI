@@ -20,7 +20,6 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
-import java.io.FileOutputStream
 
 /**
  * DubbingViewModel - Quản lý tiến trình Lồng tiếng Neural AI & Ghép Video FFmpeg an toàn tuyệt đối
@@ -96,9 +95,15 @@ class DubbingViewModel(application: Application? = null) : AndroidViewModel(appl
      * Tạo file âm thanh lồng tiếng cho từng câu thoại riêng biệt
      * Đảm bảo tệp được flush hoàn toàn xuống ổ đĩa và dung lượng > 1024 bytes.
      */
-    suspend fun generateTTSAudioForSentence(text: String, segmentId: Long = 0L): File? = withContext(Dispatchers.IO) {
+    suspend fun generateTTSAudioForSentence(text: String, segmentId: Long = 0L): File? {
+        return generateTTSAudioForSentenceWithResult(text, segmentId).getOrNull()
+    }
+
+    suspend fun generateTTSAudioForSentenceWithResult(text: String, segmentId: Long = 0L): Result<File> = withContext(Dispatchers.IO) {
         val sanitized = sanitizeForTts(text)
-        if (sanitized.isBlank()) return@withContext null
+        if (sanitized.isBlank()) {
+            return@withContext Result.failure(IllegalArgumentException("Câu thoại trống sau khi làm sạch."))
+        }
 
         val cacheBase = appContext?.cacheDir ?: File("/tmp")
         val cacheDir = File(cacheBase, "dubbing_audio").apply { if (!exists()) mkdirs() }
@@ -106,16 +111,17 @@ class DubbingViewModel(application: Application? = null) : AndroidViewModel(appl
 
         val outputFile = File(cacheDir, "dub_seg_${segmentId}_${System.currentTimeMillis()}_${voice.voiceId}.mp3")
 
-        // 1. Tạo giọng đọc bằng Edge-TTS Neural Engine
-        val success = EdgeTTSEngine.generateTtsToFile(sanitized, voice, outputFile)
-
-        if (success && outputFile.exists() && outputFile.length() > 1024) {
-            outputFile
+        val genResult = EdgeTTSEngine.generateTtsToFileWithResult(sanitized, voice, outputFile)
+        if (genResult.isSuccess && outputFile.exists() && outputFile.length() > 1024) {
+            Result.success(outputFile)
         } else {
             if (outputFile.exists()) {
                 outputFile.delete()
             }
-            null
+            Result.failure(
+                genResult.exceptionOrNull()
+                    ?: IllegalStateException("Không tạo được file âm thanh > 1KB từ Edge-TTS.")
+            )
         }
     }
 
@@ -145,16 +151,17 @@ class DubbingViewModel(application: Application? = null) : AndroidViewModel(appl
                 _statusText.value = "Đang tạo giọng đọc $current/$total: \"${segment.vietnameseText.take(20)}...\""
                 _dubbingProgress.value = percentInt
 
-                val audioFile = generateTTSAudioForSentence(segment.vietnameseText, segment.id)
+                val audioResult = generateTTSAudioForSentenceWithResult(segment.vietnameseText, segment.id)
+                val audioFile = audioResult.getOrNull()
 
                 // BẪY KIỂM ĐỊNH TOÀN VẸN: NẾU BẤT KỲ CÂU NÀO LỖI HOẶC <= 1024 BYTES -> HỦY NGAY LẬP TỨC
                 if (audioFile == null || !audioFile.exists() || audioFile.length() <= 1024) {
-                    Log.e(TAG, "LỖI CHẶN ĐỨNG: Câu #$current tạo thất bại hoặc file rỗng! Hủy tiến trình.")
+                    val reason = audioResult.exceptionOrNull()?.localizedMessage ?: "Tệp âm thanh <= 1KB"
+                    Log.e(TAG, "LỖI CHẶN ĐỨNG: Câu #$current tạo thất bại ($reason)! Hủy tiến trình.")
                     _isDubbing.value = false
                     _dubbingProgress.value = 0
-                    _statusText.value = "LỖI: Câu #$current (\"${segment.vietnameseText.take(15)}...\") tạo âm thanh thất bại. Đã hủy tiến trình FFmpeg!"
-                    
-                    // Dọn dẹp các file dở dang
+                    _statusText.value = "LỖI: Câu #$current (\"${segment.vietnameseText.take(15)}...\"): $reason. Đã hủy tiến trình!"
+
                     audioResults.forEach { if (it.exists()) it.delete() }
                     _generatedAudioFiles.value = emptyList()
                     return@launch
@@ -197,9 +204,10 @@ class DubbingViewModel(application: Application? = null) : AndroidViewModel(appl
             _statusText.value = "Bước 1/2: Đang ghép nối ${validFiles.size} đoạn âm thanh lồng tiếng..."
             _dubbingProgress.value = 30
 
+            var concatError: String? = null
             val mergedAudioFile = withContext(Dispatchers.IO) {
                 var concatListFile: File? = null
-                var masterAudio: File? = null
+                val masterAudio = File(context.cacheDir, "master_dubbed_${System.currentTimeMillis()}.m4a")
                 try {
                     val cacheDir = context.cacheDir
                     concatListFile = File(cacheDir, "concat_list_${System.currentTimeMillis()}.txt")
@@ -211,42 +219,23 @@ class DubbingViewModel(application: Application? = null) : AndroidViewModel(appl
                     }
                     concatListFile.writeText(sb.toString())
 
-                    masterAudio = File(cacheDir, "master_dubbed_${System.currentTimeMillis()}.m4a")
-
                     val concatCmd = "-f concat -safe 0 -i \"${concatListFile.absolutePath}\" -c:a aac -b:a 192k -ar 44100 \"${masterAudio.absolutePath}\" -y"
                     val session = FFmpegKit.execute(concatCmd)
 
                     if (ReturnCode.isSuccess(session.returnCode) && masterAudio.exists() && masterAudio.length() > 1024) {
                         masterAudio
                     } else {
-                        // Fallback ghép nối PCM an toàn nếu codec chênh lệch
-                        val fallbackWav = File(cacheDir, "master_pcm_${System.currentTimeMillis()}.wav")
-                        var totalBytes = 0
-                        val pcmBuffers = mutableListOf<ByteArray>()
-
-                        for (f in validFiles) {
-                            val bytes = f.readBytes()
-                            if (bytes.size > 44) {
-                                val pcm = bytes.copyOfRange(44, bytes.size)
-                                pcmBuffers.add(pcm)
-                                totalBytes += pcm.size
-                            }
-                        }
-
-                        if (totalBytes > 0) {
-                            FileOutputStream(fallbackWav).use { fos ->
-                                writeWavHeader(fos, totalBytes, 24000, 1, 16)
-                                for (buf in pcmBuffers) {
-                                    fos.write(buf)
-                                }
-                                fos.flush()
-                                fos.fd.sync()
-                            }
-                            fallbackWav
-                        } else null
+                        if (masterAudio.exists()) masterAudio.delete()
+                        concatError = session.output.ifBlank { "Mã lỗi FFmpeg: ${session.returnCode.value}" }
+                        null
                     }
-                } catch (e: Exception) {
-                    Log.e(TAG, "Lỗi tạo file master audio: ${e.message}", e)
+                } catch (e: kotlinx.coroutines.CancellationException) {
+                    if (masterAudio.exists()) masterAudio.delete()
+                    throw e
+                } catch (t: Throwable) {
+                    if (masterAudio.exists()) masterAudio.delete()
+                    concatError = t.localizedMessage ?: t.message ?: "Ngoại lệ khi ghép âm thanh"
+                    Log.e(TAG, "Lỗi tạo file master audio: $concatError", t)
                     null
                 } finally {
                     concatListFile?.delete()
@@ -255,7 +244,8 @@ class DubbingViewModel(application: Application? = null) : AndroidViewModel(appl
 
             if (mergedAudioFile == null || !mergedAudioFile.exists() || mergedAudioFile.length() <= 1024) {
                 _isDubbing.value = false
-                _statusText.value = "Lỗi tạo luồng âm thanh lồng tiếng hoàn chỉnh"
+                _dubbingProgress.value = 0
+                _statusText.value = "Lỗi ghép âm thanh lồng tiếng: ${concatError ?: "Không tạo được tệp master audio"}"
                 onComplete(false, null)
                 return@launch
             }
@@ -263,14 +253,25 @@ class DubbingViewModel(application: Application? = null) : AndroidViewModel(appl
             _statusText.value = "Bước 2/2: Đang hòa trộn âm thanh vào video gốc..."
             _dubbingProgress.value = 75
 
+            var mergeError: String? = null
             val success = withContext(Dispatchers.IO) {
                 try {
                     val mergeCmd = "-i \"${inputVideo.absolutePath}\" -i \"${mergedAudioFile.absolutePath}\" " +
                             "-c:v copy -c:a aac -b:a 192k -map 0:v:0 -map 1:a:0 -shortest \"${outputFile.absolutePath}\" -y"
                     val session = FFmpegKit.execute(mergeCmd)
-                    ReturnCode.isSuccess(session.returnCode) && outputFile.exists() && outputFile.length() > 1024
-                } catch (e: Exception) {
-                    Log.e(TAG, "Lỗi merge video & audio: ${e.message}", e)
+                    val ok = ReturnCode.isSuccess(session.returnCode) && outputFile.exists() && outputFile.length() > 1024
+                    if (!ok) {
+                        if (outputFile.exists()) outputFile.delete()
+                        mergeError = session.output.ifBlank { "Mã lỗi FFmpeg: ${session.returnCode.value}" }
+                    }
+                    ok
+                } catch (e: kotlinx.coroutines.CancellationException) {
+                    if (outputFile.exists()) outputFile.delete()
+                    throw e
+                } catch (t: Throwable) {
+                    if (outputFile.exists()) outputFile.delete()
+                    mergeError = t.localizedMessage ?: t.message ?: "Ngoại lệ khi ghép video & audio"
+                    Log.e(TAG, "Lỗi merge video & audio: $mergeError", t)
                     false
                 } finally {
                     mergedAudioFile.delete()
@@ -279,47 +280,13 @@ class DubbingViewModel(application: Application? = null) : AndroidViewModel(appl
 
             _isDubbing.value = false
             _dubbingProgress.value = if (success) 100 else 0
-            _statusText.value = if (success) "Hoàn tất ghép video lồng tiếng thành công!" else "Ghép video thất bại"
+            _statusText.value = if (success) {
+                "Hoàn tất ghép video lồng tiếng thành công!"
+            } else {
+                "Ghép video thất bại: ${mergeError ?: "Không rõ nguyên nhân"}"
+            }
             onComplete(success, if (success) outputFile else null)
         }
-    }
-
-    private fun writeWavHeader(
-        fos: FileOutputStream,
-        totalAudioLen: Int,
-        sampleRate: Int,
-        channels: Int,
-        bitsPerSample: Int
-    ) {
-        val totalDataLen = totalAudioLen + 36
-        val byteRate = sampleRate * channels * (bitsPerSample / 8)
-        val header = ByteArray(44)
-        header[0] = 'R'.code.toByte(); header[1] = 'I'.code.toByte(); header[2] = 'F'.code.toByte(); header[3] = 'F'.code.toByte()
-        header[4] = (totalDataLen and 0xff).toByte()
-        header[5] = ((totalDataLen shr 8) and 0xff).toByte()
-        header[6] = ((totalDataLen shr 16) and 0xff).toByte()
-        header[7] = ((totalDataLen shr 24) and 0xff).toByte()
-        header[8] = 'W'.code.toByte(); header[9] = 'A'.code.toByte(); header[10] = 'V'.code.toByte(); header[11] = 'E'.code.toByte()
-        header[12] = 'f'.code.toByte(); header[13] = 'm'.code.toByte(); header[14] = 't'.code.toByte(); header[15] = ' '.code.toByte()
-        header[16] = 16; header[17] = 0; header[18] = 0; header[19] = 0
-        header[20] = 1; header[21] = 0
-        header[22] = channels.toByte(); header[23] = 0
-        header[24] = (sampleRate and 0xff).toByte()
-        header[25] = ((sampleRate shr 8) and 0xff).toByte()
-        header[26] = ((sampleRate shr 16) and 0xff).toByte()
-        header[27] = ((sampleRate shr 24) and 0xff).toByte()
-        header[28] = (byteRate and 0xff).toByte()
-        header[29] = ((byteRate shr 8) and 0xff).toByte()
-        header[30] = ((byteRate shr 16) and 0xff).toByte()
-        header[31] = ((byteRate shr 24) and 0xff).toByte()
-        header[32] = (channels * (bitsPerSample / 8)).toByte(); header[33] = 0
-        header[34] = bitsPerSample.toByte(); header[35] = 0
-        header[36] = 'd'.code.toByte(); header[37] = 'a'.code.toByte(); header[38] = 't'.code.toByte(); header[39] = 'a'.code.toByte()
-        header[40] = (totalAudioLen and 0xff).toByte()
-        header[41] = ((totalAudioLen shr 8) and 0xff).toByte()
-        header[42] = ((totalAudioLen shr 16) and 0xff).toByte()
-        header[43] = ((totalAudioLen shr 24) and 0xff).toByte()
-        fos.write(header)
     }
 
     /**
@@ -328,7 +295,12 @@ class DubbingViewModel(application: Application? = null) : AndroidViewModel(appl
     fun previewVoice(context: Context, text: String, onFinished: (() -> Unit)? = null) {
         viewModelScope.launch {
             val voice = NeuralVoice.fromId(dubbingConfig.voiceId)
-            EdgeTTSEngine.previewVoice(context, text, voice, onFinished)
+            val result = EdgeTTSEngine.previewVoiceWithResult(context, text, voice, onFinished)
+            if (result.isFailure) {
+                val err = result.exceptionOrNull()?.localizedMessage ?: "Không thể phát giọng đọc thử"
+                _statusText.value = "Lỗi nghe thử giọng (${voice.displayName}): $err"
+                onFinished?.invoke()
+            }
         }
     }
 

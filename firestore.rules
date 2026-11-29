@@ -1,0 +1,230 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Global Safety Net: Deny all access by default
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isOwner(userId) {
+      return isSignedIn() && request.auth.uid == userId;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isValidUserProfile(data, userId) {
+      return data.userId is string &&
+             data.userId == userId &&
+             data.userId == request.auth.uid &&
+             data.displayName is string &&
+             data.displayName.size() <= 100 &&
+             (!('email' in data) || (data.email is string && data.email.size() <= 254)) &&
+             data.createdAt is timestamp &&
+             data.createdAt <= request.time &&
+             data.updatedAt is timestamp &&
+             data.updatedAt <= request.time;
+    }
+
+    function isValidCloudProject(data, userId) {
+      return data.userId is string &&
+             data.userId == userId &&
+             data.userId == request.auth.uid &&
+             data.title is string &&
+             data.title.size() >= 1 &&
+             data.title.size() <= 200 &&
+             data.videoUri is string &&
+             data.videoUri.size() <= 1000 &&
+             data.durationMs is int &&
+             data.durationMs >= 0 &&
+             data.durationMs <= 86400000 &&
+             data.aspectRatio is string &&
+             data.aspectRatio in ['VERTICAL_9_16', 'HORIZONTAL_16_9', 'SQUARE_1_1'] &&
+             data.translationEngine is string &&
+             data.translationEngine in ['GOOGLE_GTX', 'GEMINI_FLASH', 'MULTI_TIER_FAILSAFE'] &&
+             data.voiceId is string &&
+             data.voiceId.size() >= 1 &&
+             data.voiceId.size() <= 100 &&
+             data.voiceName is string &&
+             data.voiceName.size() >= 1 &&
+             data.voiceName.size() <= 120 &&
+             data.speechRate is number &&
+             data.speechRate >= 0.5 &&
+             data.speechRate <= 2.5 &&
+             data.pitch is number &&
+             data.pitch >= 0.5 &&
+             data.pitch <= 2.0 &&
+             data.originalAudioVolume is number &&
+             data.originalAudioVolume >= 0.0 &&
+             data.originalAudioVolume <= 1.0 &&
+             data.dubVoiceVolume is number &&
+             data.dubVoiceVolume >= 0.0 &&
+             data.dubVoiceVolume <= 2.0 &&
+             data.maskYPercent is number &&
+             data.maskYPercent >= 0.0 &&
+             data.maskYPercent <= 100.0 &&
+             data.maskHeightPercent is number &&
+             data.maskHeightPercent >= 1.0 &&
+             data.maskHeightPercent <= 50.0 &&
+             data.maskOpacity is number &&
+             data.maskOpacity >= 0.0 &&
+             data.maskOpacity <= 1.0 &&
+             data.subtitleFontSizeSp is int &&
+             data.subtitleFontSizeSp >= 8 &&
+             data.subtitleFontSizeSp <= 72 &&
+             data.sample is bool &&
+             data.segmentCount is int &&
+             data.segmentCount >= 0 &&
+             data.segmentCount <= 5000 &&
+             data.createdAt is timestamp &&
+             data.createdAt <= request.time &&
+             data.updatedAt is timestamp &&
+             data.updatedAt <= request.time;
+    }
+
+    function isValidCloudSegment(data, userId, projectId) {
+      return data.userId is string &&
+             data.userId == userId &&
+             data.userId == request.auth.uid &&
+             data.projectId is string &&
+             data.projectId == projectId &&
+             data.indexNumber is int &&
+             data.indexNumber >= 0 &&
+             data.indexNumber <= 10000 &&
+             data.startTimeMs is int &&
+             data.startTimeMs >= 0 &&
+             data.startTimeMs <= 86400000 &&
+             data.endTimeMs is int &&
+             data.endTimeMs >= data.startTimeMs &&
+             data.endTimeMs <= 86400000 &&
+             data.originalChinese is string &&
+             data.originalChinese.size() <= 2000 &&
+             data.vietnameseText is string &&
+             data.vietnameseText.size() <= 2000 &&
+             data.edited is bool &&
+             data.approved is bool &&
+             data.createdAt is timestamp &&
+             data.createdAt <= request.time &&
+             data.updatedAt is timestamp &&
+             data.updatedAt <= request.time;
+    }
+
+    match /users/{userId} {
+      allow get: if isSignedIn() && isValidId(userId) && isOwner(userId);
+      allow list: if false;
+
+      allow create: if isSignedIn() &&
+                       isValidId(userId) &&
+                       isOwner(userId) &&
+                       incoming().keys().hasAll(['userId', 'displayName', 'createdAt', 'updatedAt']) &&
+                       incoming().keys().hasOnly(['userId', 'displayName', 'email', 'createdAt', 'updatedAt']) &&
+                       isValidUserProfile(incoming(), userId);
+
+      allow update: if isSignedIn() &&
+                       isValidId(userId) &&
+                       isOwner(userId) &&
+                       isValidUserProfile(incoming(), userId) &&
+                       incoming().userId == existing().userId &&
+                       incoming().createdAt == existing().createdAt &&
+                       incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'email', 'updatedAt']);
+
+      allow delete: if isSignedIn() && isValidId(userId) && isOwner(userId);
+
+      match /projects/{projectId} {
+        allow get: if isSignedIn() && isValidId(userId) && isValidId(projectId) && isOwner(userId);
+        allow list: if isSignedIn() && isValidId(userId) && isOwner(userId);
+
+        allow create: if isSignedIn() &&
+                         isValidId(userId) &&
+                         isValidId(projectId) &&
+                         isOwner(userId) &&
+                         incoming().keys().hasAll([
+                           'userId', 'title', 'videoUri', 'durationMs', 'aspectRatio',
+                           'translationEngine', 'voiceId', 'voiceName', 'speechRate', 'pitch',
+                           'originalAudioVolume', 'dubVoiceVolume', 'maskYPercent',
+                           'maskHeightPercent', 'maskOpacity', 'subtitleFontSizeSp',
+                           'sample', 'segmentCount', 'createdAt', 'updatedAt'
+                         ]) &&
+                         incoming().keys().hasOnly([
+                           'userId', 'title', 'videoUri', 'durationMs', 'aspectRatio',
+                           'translationEngine', 'voiceId', 'voiceName', 'speechRate', 'pitch',
+                           'originalAudioVolume', 'dubVoiceVolume', 'maskYPercent',
+                           'maskHeightPercent', 'maskOpacity', 'subtitleFontSizeSp',
+                           'sample', 'segmentCount', 'createdAt', 'updatedAt'
+                         ]) &&
+                         isValidCloudProject(incoming(), userId);
+
+        allow update: if isSignedIn() &&
+                         isValidId(userId) &&
+                         isValidId(projectId) &&
+                         isOwner(userId) &&
+                         isValidCloudProject(incoming(), userId) &&
+                         incoming().userId == existing().userId &&
+                         incoming().createdAt == existing().createdAt &&
+                         incoming().diff(existing()).affectedKeys().hasOnly([
+                           'title', 'videoUri', 'durationMs', 'aspectRatio',
+                           'translationEngine', 'voiceId', 'voiceName', 'speechRate', 'pitch',
+                           'originalAudioVolume', 'dubVoiceVolume', 'maskYPercent',
+                           'maskHeightPercent', 'maskOpacity', 'subtitleFontSizeSp',
+                           'sample', 'segmentCount', 'updatedAt'
+                         ]);
+
+        allow delete: if isSignedIn() && isValidId(userId) && isValidId(projectId) && isOwner(userId);
+
+        match /segments/{segmentId} {
+          allow get: if isSignedIn() && isValidId(userId) && isValidId(projectId) && isValidId(segmentId) && isOwner(userId);
+          allow list: if isSignedIn() && isValidId(userId) && isValidId(projectId) && isOwner(userId);
+
+          allow create: if isSignedIn() &&
+                           isValidId(userId) &&
+                           isValidId(projectId) &&
+                           isValidId(segmentId) &&
+                           isOwner(userId) &&
+                           incoming().keys().hasAll([
+                             'userId', 'projectId', 'indexNumber', 'startTimeMs', 'endTimeMs',
+                             'originalChinese', 'vietnameseText', 'edited', 'approved',
+                             'createdAt', 'updatedAt'
+                           ]) &&
+                           incoming().keys().hasOnly([
+                             'userId', 'projectId', 'indexNumber', 'startTimeMs', 'endTimeMs',
+                             'originalChinese', 'vietnameseText', 'edited', 'approved',
+                             'createdAt', 'updatedAt'
+                           ]) &&
+                           isValidCloudSegment(incoming(), userId, projectId) &&
+                           (exists(/databases/$(database)/documents/users/$(userId)/projects/$(projectId)) ||
+                            existsAfter(/databases/$(database)/documents/users/$(userId)/projects/$(projectId)));
+
+          allow update: if isSignedIn() &&
+                           isValidId(userId) &&
+                           isValidId(projectId) &&
+                           isValidId(segmentId) &&
+                           isOwner(userId) &&
+                           isValidCloudSegment(incoming(), userId, projectId) &&
+                           incoming().userId == existing().userId &&
+                           incoming().projectId == existing().projectId &&
+                           incoming().createdAt == existing().createdAt &&
+                           incoming().diff(existing()).affectedKeys().hasOnly([
+                             'indexNumber', 'startTimeMs', 'endTimeMs',
+                             'originalChinese', 'vietnameseText', 'edited', 'approved',
+                             'updatedAt'
+                           ]);
+
+          allow delete: if isSignedIn() && isValidId(userId) && isValidId(projectId) && isValidId(segmentId) && isOwner(userId);
+        }
+      }
+    }
+  }
+}

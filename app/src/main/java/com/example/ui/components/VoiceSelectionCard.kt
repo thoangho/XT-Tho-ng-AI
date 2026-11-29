@@ -53,7 +53,7 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import com.example.data.model.DubbingConfig
+import com.aistudio.dubstudio.vmqxrt.model.DubbingConfig
 import com.example.data.model.VoiceOption
 import com.example.ui.theme.StudioAmber
 import com.example.ui.theme.StudioBgDark

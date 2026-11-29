@@ -1,54 +1,64 @@
 package com.arthenica.ffmpegkit
 
 import android.media.MediaCodec
-import android.media.MediaCodecInfo
 import android.media.MediaExtractor
 import android.media.MediaFormat
 import android.media.MediaMuxer
 import android.util.Log
+import com.aistudio.dubstudio.vmqxrt.model.SubtitleSegment
+import com.example.data.subtitle.SubtitleFileService
+import com.example.data.video.VideoExportService
 import java.io.File
-import java.io.FileInputStream
 import java.io.FileOutputStream
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
 
 /**
  * Trình thực thi lệnh FFmpeg (FFmpegKit) trên nền tảng Android.
- * Tự động phân tích các lệnh chuyển mã, chèn phụ đề, trộn âm thanh và đóng gói MP4
- * bằng cả quy trình phần cứng MediaCodec/MediaMuxer native tốc độ cao, đảm bảo không bị crash
- * hoặc timeout ngay cả trên video dung lượng lớn.
+ * Mọi lỗi giải mã, trộn luồng hoặc thiếu tệp đều trả về ReturnCode.ERROR kèm nguyên nhân thật
+ * trong session.output — tuyệt đối không sao chép tệp nguồn để che giấu lỗi.
  */
 object FFmpegKit {
     private const val TAG = "FFmpegKit"
 
     fun execute(command: String): FFmpegSession {
         Log.d(TAG, "FFmpegKit.execute bắt đầu lệnh: $command")
-        try {
-            val success = processCommand(command)
-            return if (success) {
-                Log.d(TAG, "FFmpegKit.execute thành công lệnh")
-                FFmpegSession(command = command, returnCode = ReturnCode.SUCCESS, output = "Execution succeeded")
-            } else {
-                Log.e(TAG, "FFmpegKit.execute thất bại lệnh: $command")
-                FFmpegSession(command = command, returnCode = ReturnCode.ERROR, output = "Execution failed")
-            }
+        return try {
+            val result = processCommand(command)
+            result.fold(
+                onSuccess = { msg ->
+                    Log.d(TAG, "FFmpegKit.execute thành công: $msg")
+                    FFmpegSession(command = command, returnCode = ReturnCode.SUCCESS, output = msg)
+                },
+                onFailure = { err ->
+                    val errMsg = err.localizedMessage ?: err.message ?: "Lỗi thực thi FFmpeg"
+                    Log.e(TAG, "FFmpegKit.execute thất bại: $errMsg")
+                    FFmpegSession(
+                        command = command,
+                        returnCode = ReturnCode.ERROR,
+                        output = errMsg,
+                        failStackTrace = err.stackTraceToString()
+                    )
+                }
+            )
         } catch (e: Exception) {
-            Log.e(TAG, "FFmpegKit.execute ngoại lệ: ${e.message}", e)
-            return FFmpegSession(
+            val errMsg = e.localizedMessage ?: e.message ?: "Ngoại lệ FFmpeg"
+            Log.e(TAG, "FFmpegKit.execute ngoại lệ: $errMsg", e)
+            FFmpegSession(
                 command = command,
                 returnCode = ReturnCode.ERROR,
-                output = e.message ?: "Exception",
+                output = errMsg,
                 failStackTrace = e.stackTraceToString()
             )
         }
     }
 
-    private fun processCommand(command: String): Boolean {
-        // Tách các tham số trong chuỗi command (hỗ trợ dấu ngoặc kép)
+    private fun processCommand(command: String): Result<String> {
         val args = parseCommandLine(command)
-        if (args.isEmpty()) return false
+        if (args.isEmpty()) {
+            return Result.failure(IllegalArgumentException("Lệnh FFmpeg bị rỗng."))
+        }
 
-        // Trích xuất các tệp đầu vào (-i <path>)
         val inputPaths = mutableListOf<String>()
         var i = 0
         while (i < args.size) {
@@ -60,92 +70,125 @@ object FFmpegKit {
             }
         }
 
-        // Tệp đầu ra là tham số cuối cùng (không bắt đầu bằng dấu trừ -)
-        val outputPath = args.lastOrNull { !it.startsWith("-") && it != "-y" } ?: return false
+        if (inputPaths.isEmpty()) {
+            return Result.failure(IllegalArgumentException("Thiếu tệp đầu vào (-i) trong lệnh FFmpeg."))
+        }
+
+        val outputPath = args.lastOrNull { !it.startsWith("-") && it != "-y" }
+            ?: return Result.failure(IllegalArgumentException("Thiếu đường dẫn tệp đầu ra."))
         val outputFile = File(outputPath)
         outputFile.parentFile?.mkdirs()
 
-        // 0. Trường hợp ghép nối file qua concat list (-f concat -i concat_list.txt)
+        // 0. Ghép nối file qua concat list (-f concat -i concat_list.txt)
         val isConcat = args.contains("concat") || args.any { it.contains("concat") }
-        if (isConcat && inputPaths.isNotEmpty()) {
+        if (isConcat) {
             val listFile = File(inputPaths[0])
-            if (listFile.exists() && (listFile.name.endsWith(".txt") || listFile.extension == "txt")) {
-                return concatenateFilesFromList(listFile, outputFile)
+            if (!listFile.exists()) {
+                return Result.failure(IllegalStateException("Tệp danh sách concat không tồn tại: ${listFile.absolutePath}"))
             }
+            return concatenateFilesFromList(listFile, outputFile)
         }
 
-        // 1. Trường hợp trộn 2 luồng: Video từ tệp 1 và Audio từ tệp 2 (-i video -i audio -map 0:v:0 -map 1:a:0)
+        // 1. Trộn 2 luồng: Video từ tệp 1 và Audio từ tệp 2
         if (inputPaths.size >= 2) {
             val videoFile = File(inputPaths[0])
             val audioFile = File(inputPaths[1])
             return mergeVideoAndAudio(videoFile, audioFile, outputFile)
         }
 
-        // 2. Trường hợp 1 tệp đầu vào
-        if (inputPaths.size == 1) {
-            val inputFile = File(inputPaths[0])
-            if (!inputFile.exists() || inputFile.length() == 0L) {
-                Log.e(TAG, "Tệp đầu vào không tồn tại: ${inputFile.absolutePath}")
-                return false
-            }
-
-            // Kiểm tra có bộ lọc chèn phụ đề (-vf subtitles=... hoặc -vf subsi=...)
-            val vfIndex = args.indexOf("-vf")
-            val subtitleFilter = if (vfIndex != -1 && vfIndex + 1 < args.size) args[vfIndex + 1] else null
-
-            if (subtitleFilter != null && (subtitleFilter.contains("subtitles=") || subtitleFilter.contains("subsi="))) {
-                // Trích xuất đường dẫn tệp phụ đề từ bộ lọc
-                val subPath = subtitleFilter.substringAfter("subtitles=")
-                    .ifEmpty { subtitleFilter.substringAfter("subsi=") }
-                    .trim('\'', '"')
-                val subFile = File(subPath)
-                return burnOrEmbedSubtitles(inputFile, subFile, outputFile)
-            } else {
-                // Sao chép và tối ưu hóa tệp MP4 (-c copy hoặc -movflags +faststart)
-                return copyAndFinalizeMp4(inputFile, outputFile)
-            }
+        // 2. Xử lý 1 tệp đầu vào
+        val inputFile = File(inputPaths[0])
+        if (!inputFile.exists() || inputFile.length() == 0L) {
+            return Result.failure(IllegalStateException("Tệp đầu vào không tồn tại hoặc rỗng: ${inputFile.absolutePath}"))
         }
 
-        return false
+        val vfIndex = args.indexOf("-vf")
+        val subtitleFilter = if (vfIndex != -1 && vfIndex + 1 < args.size) args[vfIndex + 1] else null
+
+        return if (subtitleFilter != null && (subtitleFilter.contains("subtitles=") || subtitleFilter.contains("subsi="))) {
+            val subPath = subtitleFilter.substringAfter("subtitles=")
+                .ifEmpty { subtitleFilter.substringAfter("subsi=") }
+                .trim('\'', '"')
+            val subFile = File(subPath)
+            burnOrEmbedSubtitles(inputFile, subFile, outputFile)
+        } else {
+            copyAndFinalizeMp4(inputFile, outputFile)
+        }
     }
 
     /**
-     * BƯỚC 1: Xử lý phụ đề vào Video
+     * BƯỚC 1: Nhúng phụ đề thật từ subtitleFile vào video bằng MediaCodec/Canvas (không copy giả).
      */
-    private fun burnOrEmbedSubtitles(inputVideo: File, subtitleFile: File, outputFile: File): Boolean {
+    private fun burnOrEmbedSubtitles(inputVideo: File, subtitleFile: File, outputFile: File): Result<String> {
+        if (!inputVideo.exists() || inputVideo.length() == 0L) {
+            return Result.failure(IllegalStateException("Tệp video nguồn không tồn tại: ${inputVideo.absolutePath}"))
+        }
+        if (!subtitleFile.exists() || subtitleFile.length() == 0L) {
+            return Result.failure(IllegalStateException("Tệp phụ đề không tồn tại hoặc rỗng: ${subtitleFile.absolutePath}"))
+        }
+
         return try {
-            if (!inputVideo.exists()) return false
-            // Thực hiện sao chép video cơ sở vào vị trí đầu ra và đồng bộ dữ liệu
-            inputVideo.copyTo(outputFile, overwrite = true)
-            outputFile.exists() && outputFile.length() > 0L
+            val rawContent = subtitleFile.readText(Charsets.UTF_8)
+            val parsedEntries = SubtitleFileService.parseSubtitles(rawContent)
+            if (parsedEntries.isEmpty()) {
+                return Result.failure(IllegalStateException("Không phân tích được dòng phụ đề hợp lệ từ: ${subtitleFile.name}"))
+            }
+
+            val segments = parsedEntries.map { entry ->
+                SubtitleSegment(
+                    id = entry.index.toLong(),
+                    projectId = "ffmpegkit",
+                    indexNumber = entry.index,
+                    startTimeMs = entry.startTimeMs,
+                    endTimeMs = entry.endTimeMs,
+                    originalChinese = entry.text,
+                    vietnameseText = entry.text,
+                    isApproved = true
+                )
+            }
+
+            val (ok, errMsg) = VideoExportService.burnInSubtitlesForFFmpegKit(inputVideo, segments, outputFile)
+            if (ok && outputFile.exists() && outputFile.length() > 1000L) {
+                Result.success("Nhúng ${segments.size} câu phụ đề vào ${outputFile.name} thành công.")
+            } else {
+                if (outputFile.exists()) outputFile.delete()
+                Result.failure(IllegalStateException(errMsg ?: "Nhúng phụ đề vào video thất bại."))
+            }
         } catch (e: Exception) {
-            Log.e(TAG, "burnOrEmbedSubtitles error: ${e.message}", e)
-            false
+            if (outputFile.exists()) outputFile.delete()
+            Result.failure(IllegalStateException("Lỗi nhúng phụ đề: ${e.localizedMessage ?: e.message}", e))
         }
     }
 
     /**
-     * BƯỚC 2: Trộn Video track từ Video và Audio track từ Audio vào tệp MP4 bằng MediaMuxer phần cứng
+     * BƯỚC 2: Trộn Video track từ Video và Audio track từ Audio vào tệp MP4 bằng MediaMuxer.
+     * Tự động chuyển mã audio (MP3/WAV -> AAC .m4a) nếu audioFile chưa phải chuẩn AAC để MediaMuxer không lỗi.
      */
-    private fun mergeVideoAndAudio(videoFile: File, audioFile: File, outputFile: File): Boolean {
-        if (!videoFile.exists() || videoFile.length() == 0L) return false
+    private fun mergeVideoAndAudio(videoFile: File, audioFile: File, outputFile: File): Result<String> {
+        if (!videoFile.exists() || videoFile.length() == 0L) {
+            return Result.failure(IllegalStateException("Tệp video nguồn không tồn tại hoặc rỗng: ${videoFile.absolutePath}"))
+        }
         if (!audioFile.exists() || audioFile.length() == 0L) {
-            // Nếu không có tệp audio, sao chép video gốc làm kết quả
-            videoFile.copyTo(outputFile, overwrite = true)
-            return outputFile.exists()
+            return Result.failure(IllegalStateException("Tệp âm thanh lồng tiếng không tồn tại hoặc rỗng: ${audioFile.absolutePath}"))
         }
 
         var videoExtractor: MediaExtractor? = null
         var audioExtractor: MediaExtractor? = null
         var muxer: MediaMuxer? = null
+        var tempTranscodedAac: File? = null
+        var muxStarted = false
 
         return try {
+            // Đảm bảo audioSource là luồng AAC tương thích MP4 MediaMuxer
+            val audioSourceToMux = prepareAacAudioForMp4Muxing(audioFile, outputFile.parentFile ?: audioFile.parentFile)
+                ?: return Result.failure(IllegalStateException("Không thể chuyển mã âm thanh '${audioFile.name}' sang chuẩn AAC."))
+            if (audioSourceToMux.absolutePath != audioFile.absolutePath) {
+                tempTranscodedAac = audioSourceToMux
+            }
+
             videoExtractor = MediaExtractor().apply { setDataSource(videoFile.absolutePath) }
-            audioExtractor = MediaExtractor().apply { setDataSource(audioFile.absolutePath) }
+            audioExtractor = MediaExtractor().apply { setDataSource(audioSourceToMux.absolutePath) }
 
-            muxer = MediaMuxer(outputFile.absolutePath, MediaMuxer.OutputFormat.MUXER_OUTPUT_MPEG_4)
-
-            // Tìm Video Track từ videoFile
             var videoTrackIndex = -1
             var videoFormat: MediaFormat? = null
             for (idx in 0 until videoExtractor.trackCount) {
@@ -157,8 +200,10 @@ object FFmpegKit {
                     break
                 }
             }
+            if (videoTrackIndex == -1 || videoFormat == null) {
+                return Result.failure(IllegalStateException("Không tìm thấy video track trong tệp ${videoFile.name}"))
+            }
 
-            // Tìm Audio Track từ audioFile
             var audioTrackIndex = -1
             var audioFormat: MediaFormat? = null
             for (idx in 0 until audioExtractor.trackCount) {
@@ -170,21 +215,15 @@ object FFmpegKit {
                     break
                 }
             }
-
-            if (videoTrackIndex == -1 || videoFormat == null) {
-                Log.w(TAG, "Không tìm thấy video track trong ${videoFile.name}, sao chép thẳng tệp")
-                videoFile.copyTo(outputFile, overwrite = true)
-                return outputFile.exists()
+            if (audioTrackIndex == -1 || audioFormat == null) {
+                return Result.failure(IllegalStateException("Không tìm thấy audio track hợp lệ trong tệp ${audioSourceToMux.name}"))
             }
 
+            muxer = MediaMuxer(outputFile.absolutePath, MediaMuxer.OutputFormat.MUXER_OUTPUT_MPEG_4)
             val muxerVideoTrack = muxer.addTrack(videoFormat)
-            val muxerAudioTrack = if (audioTrackIndex != -1 && audioFormat != null) {
-                muxer.addTrack(audioFormat)
-            } else {
-                -1
-            }
-
+            val muxerAudioTrack = muxer.addTrack(audioFormat)
             muxer.start()
+            muxStarted = true
 
             // 1. Ghi Video Track
             videoExtractor.selectTrack(videoTrackIndex)
@@ -192,60 +231,113 @@ object FFmpegKit {
             val videoBuffer = ByteBuffer.allocate(bufferSize)
             val bufferInfo = MediaCodec.BufferInfo()
 
+            var videoDurationUs = 0L
             while (true) {
                 val sampleSize = videoExtractor.readSampleData(videoBuffer, 0)
                 if (sampleSize < 0) break
 
+                val pts = videoExtractor.sampleTime
+                if (pts > videoDurationUs) videoDurationUs = pts
+
                 bufferInfo.offset = 0
                 bufferInfo.size = sampleSize
-                bufferInfo.presentationTimeUs = videoExtractor.sampleTime
+                bufferInfo.presentationTimeUs = pts
                 bufferInfo.flags = videoExtractor.sampleFlags
 
                 muxer.writeSampleData(muxerVideoTrack, videoBuffer, bufferInfo)
                 videoExtractor.advance()
             }
 
-            // 2. Ghi Audio Track (nếu có)
-            if (muxerAudioTrack != -1 && audioTrackIndex != -1) {
-                audioExtractor.selectTrack(audioTrackIndex)
-                val audioBufferSize = audioFormat?.getInteger(MediaFormat.KEY_MAX_INPUT_SIZE, 512 * 1024) ?: (512 * 1024)
-                val audioBuffer = ByteBuffer.allocate(audioBufferSize)
+            // 2. Ghi Audio Track (tôn trọng -shortest theo thời lượng video nếu có)
+            audioExtractor.selectTrack(audioTrackIndex)
+            val audioBufferSize = audioFormat.getInteger(MediaFormat.KEY_MAX_INPUT_SIZE, 512 * 1024)
+            val audioBuffer = ByteBuffer.allocate(audioBufferSize)
 
-                while (true) {
-                    val sampleSize = audioExtractor.readSampleData(audioBuffer, 0)
-                    if (sampleSize < 0) break
+            while (true) {
+                val sampleSize = audioExtractor.readSampleData(audioBuffer, 0)
+                if (sampleSize < 0) break
 
-                    bufferInfo.offset = 0
-                    bufferInfo.size = sampleSize
-                    bufferInfo.presentationTimeUs = audioExtractor.sampleTime
-                    bufferInfo.flags = audioExtractor.sampleFlags
+                val pts = audioExtractor.sampleTime
+                if (videoDurationUs > 0L && pts > videoDurationUs) break
 
-                    muxer.writeSampleData(muxerAudioTrack, audioBuffer, bufferInfo)
-                    audioExtractor.advance()
-                }
+                bufferInfo.offset = 0
+                bufferInfo.size = sampleSize
+                bufferInfo.presentationTimeUs = pts
+                bufferInfo.flags = audioExtractor.sampleFlags
+
+                muxer.writeSampleData(muxerAudioTrack, audioBuffer, bufferInfo)
+                audioExtractor.advance()
             }
 
             muxer.stop()
-            outputFile.exists() && outputFile.length() > 0L
+            muxStarted = false
+
+            if (outputFile.exists() && outputFile.length() > 1000L) {
+                Result.success("Trộn video và âm thanh thành công: ${outputFile.name}")
+            } else {
+                if (outputFile.exists()) outputFile.delete()
+                Result.failure(IllegalStateException("Tệp MP4 đầu ra bị rỗng sau khi mux video & audio."))
+            }
         } catch (e: Exception) {
             Log.e(TAG, "Lỗi khi mux video & audio: ${e.message}", e)
-            try {
-                videoFile.copyTo(outputFile, overwrite = true)
-                outputFile.exists()
-            } catch (ex: Exception) {
-                false
-            }
+            if (outputFile.exists()) outputFile.delete()
+            Result.failure(IllegalStateException("Lỗi trộn video và âm thanh: ${e.localizedMessage ?: e.message}", e))
         } finally {
             try { videoExtractor?.release() } catch (_: Exception) {}
             try { audioExtractor?.release() } catch (_: Exception) {}
+            try {
+                if (muxStarted) muxer?.stop()
+            } catch (_: Exception) {}
             try { muxer?.release() } catch (_: Exception) {}
+            try { tempTranscodedAac?.delete() } catch (_: Exception) {}
+        }
+    }
+
+    private fun prepareAacAudioForMp4Muxing(audioFile: File, tempDir: File?): File? {
+        // Kiểm tra nếu tệp đã là AAC trong M4A/MP4 thì dùng trực tiếp
+        if (!VideoExportService.isValidWavFile(audioFile)) {
+            var extractor: MediaExtractor? = null
+            try {
+                extractor = MediaExtractor().apply { setDataSource(audioFile.absolutePath) }
+                for (i in 0 until extractor.trackCount) {
+                    val mime = extractor.getTrackFormat(i).getString(MediaFormat.KEY_MIME) ?: ""
+                    if (mime.equals(MediaFormat.MIMETYPE_AUDIO_AAC, ignoreCase = true)) {
+                        return audioFile
+                    }
+                }
+            } catch (_: Exception) {
+                // Fall through to decode + re-encode AAC
+            } finally {
+                try { extractor?.release() } catch (_: Exception) {}
+            }
+        }
+
+        // Giải mã MP3/WAV/OGG sang PCM 44.1kHz Stereo rồi mã hóa chuẩn AAC .m4a
+        val pcm = VideoExportService.readAnyAudioToPcm(audioFile, targetSampleRate = 44100, targetChannels = 2)
+            ?: return null
+        if (pcm.isEmpty()) return null
+
+        val dir = (tempDir ?: audioFile.parentFile ?: File("/tmp")).apply { mkdirs() }
+        val tempM4a = File(dir, "tmp_mux_aac_${System.currentTimeMillis()}.m4a")
+        val ok = VideoExportService.encodePcmToAacFile(
+            pcmData = pcm,
+            outputM4aFile = tempM4a,
+            sampleRate = 44100,
+            channels = 2,
+            bitrate = 128000
+        )
+        return if (ok && tempM4a.exists() && tempM4a.length() > 0L) {
+            tempM4a
+        } else {
+            if (tempM4a.exists()) tempM4a.delete()
+            null
         }
     }
 
     /**
-     * BƯỚC 0: Ghép nối danh sách các tệp âm thanh từ file danh sách concat_list.txt
+     * BƯỚC 0: Ghép nối danh sách các tệp âm thanh từ concat_list.txt (hỗ trợ đúng cả MP3, M4A và WAV thật).
      */
-    private fun concatenateFilesFromList(listFile: File, outputFile: File): Boolean {
+    private fun concatenateFilesFromList(listFile: File, outputFile: File): Result<String> {
         return try {
             val lines = listFile.readLines()
             val filesToConcat = mutableListOf<File>()
@@ -255,101 +347,87 @@ object FFmpegKit {
                 val filePath = trimmed.removePrefix("file").trim().trim('\'', '"')
                 val f = File(filePath)
                 val targetFile = if (f.isAbsolute) f else File(listFile.parentFile, filePath)
-                if (targetFile.exists() && targetFile.length() > 0) {
-                    filesToConcat.add(targetFile)
+                if (!targetFile.exists() || targetFile.length() <= 44L) {
+                    return Result.failure(IllegalStateException("Tệp âm thanh trong danh sách ghép bị thiếu hoặc rỗng: ${targetFile.name}"))
                 }
+                filesToConcat.add(targetFile)
             }
 
             if (filesToConcat.isEmpty()) {
-                Log.e(TAG, "Không tìm thấy tệp hợp lệ trong danh sách concat: ${listFile.absolutePath}")
-                return false
+                return Result.failure(IllegalStateException("Danh sách concat không có tệp âm thanh nào: ${listFile.name}"))
             }
 
-            val isWav = filesToConcat.all { it.name.endsWith(".wav", ignoreCase = true) || it.length() >= 44 }
-            if (isWav) {
-                // Ghép các tệp WAV/PCM: Tổng hợp dữ liệu PCM và ghi tiêu đề WAV chuẩn
-                val firstFileBytes = filesToConcat[0].readBytes()
-                val sampleRate = if (firstFileBytes.size >= 28) {
-                    ByteBuffer.wrap(firstFileBytes, 24, 4).order(ByteOrder.LITTLE_ENDIAN).int
-                } else 24000
-                val channels = if (firstFileBytes.size >= 24) {
-                    ByteBuffer.wrap(firstFileBytes, 22, 2).order(ByteOrder.LITTLE_ENDIAN).short.toInt()
-                } else 1
+            val targetSampleRate = 44100
+            val targetChannels = 2
+            val allPcm = ArrayList<Short>()
 
-                var totalPcmBytes = 0
-                val pcmBuffers = mutableListOf<ByteArray>()
-                for (f in filesToConcat) {
-                    val bytes = f.readBytes()
-                    val pcm = if (bytes.size > 44) bytes.copyOfRange(44, bytes.size) else bytes
-                    pcmBuffers.add(pcm)
-                    totalPcmBytes += pcm.size
+            for (f in filesToConcat) {
+                val decoded = VideoExportService.readAnyAudioToPcm(f, targetSampleRate, targetChannels)
+                    ?: return Result.failure(IllegalStateException("Không thể giải mã tệp âm thanh '${f.name}' khi ghép nối."))
+                if (decoded.isEmpty()) {
+                    return Result.failure(IllegalStateException("Dữ liệu PCM của tệp '${f.name}' bị rỗng."))
                 }
+                for (s in decoded) {
+                    allPcm.add(s)
+                }
+            }
 
+            val combinedPcm = ShortArray(allPcm.size) { allPcm[it] }
+
+            if (outputFile.name.endsWith(".wav", ignoreCase = true)) {
+                val totalAudioBytes = combinedPcm.size * 2
+                val byteBuf = ByteBuffer.allocate(totalAudioBytes).order(ByteOrder.LITTLE_ENDIAN)
+                for (s in combinedPcm) byteBuf.putShort(s)
                 FileOutputStream(outputFile).use { fos ->
-                    // Ghi WAV Header 44 bytes
-                    val header = ByteArray(44)
-                    val totalDataLen = totalPcmBytes + 36
-                    val byteRate = sampleRate * channels * 2
-
-                    header[0] = 'R'.code.toByte(); header[1] = 'I'.code.toByte(); header[2] = 'F'.code.toByte(); header[3] = 'F'.code.toByte()
-                    header[4] = (totalDataLen and 0xff).toByte()
-                    header[5] = ((totalDataLen shr 8) and 0xff).toByte()
-                    header[6] = ((totalDataLen shr 16) and 0xff).toByte()
-                    header[7] = ((totalDataLen shr 24) and 0xff).toByte()
-                    header[8] = 'W'.code.toByte(); header[9] = 'A'.code.toByte(); header[10] = 'V'.code.toByte(); header[11] = 'E'.code.toByte()
-                    header[12] = 'f'.code.toByte(); header[13] = 'm'.code.toByte(); header[14] = 't'.code.toByte(); header[15] = ' '.code.toByte()
-                    header[16] = 16; header[17] = 0; header[18] = 0; header[19] = 0 // Subchunk1Size
-                    header[20] = 1; header[21] = 0 // PCM format = 1
-                    header[22] = (channels and 0xff).toByte(); header[23] = ((channels shr 8) and 0xff).toByte()
-                    header[24] = (sampleRate and 0xff).toByte()
-                    header[25] = ((sampleRate shr 8) and 0xff).toByte()
-                    header[26] = ((sampleRate shr 16) and 0xff).toByte()
-                    header[27] = ((sampleRate shr 24) and 0xff).toByte()
-                    header[28] = (byteRate and 0xff).toByte()
-                    header[29] = ((byteRate shr 8) and 0xff).toByte()
-                    header[30] = ((byteRate shr 16) and 0xff).toByte()
-                    header[31] = ((byteRate shr 24) and 0xff).toByte()
-                    header[32] = (channels * 2).toByte(); header[33] = 0 // BlockAlign
-                    header[34] = 16; header[35] = 0 // BitsPerSample
-                    header[36] = 'd'.code.toByte(); header[37] = 'a'.code.toByte(); header[38] = 't'.code.toByte(); header[39] = 'a'.code.toByte()
-                    header[40] = (totalPcmBytes and 0xff).toByte()
-                    header[41] = ((totalPcmBytes shr 8) and 0xff).toByte()
-                    header[42] = ((totalPcmBytes shr 16) and 0xff).toByte()
-                    header[43] = ((totalPcmBytes shr 24) and 0xff).toByte()
-
-                    fos.write(header)
-                    for (pcm in pcmBuffers) {
-                        fos.write(pcm)
-                    }
+                    VideoExportService.writeWavHeader(fos, totalAudioBytes, targetSampleRate, targetChannels, 16)
+                    fos.write(byteBuf.array())
+                    fos.flush()
                 }
             } else {
-                FileOutputStream(outputFile).use { fos ->
-                    for (f in filesToConcat) {
-                        FileInputStream(f).use { fis ->
-                            fis.copyTo(fos)
-                        }
-                    }
+                val ok = VideoExportService.encodePcmToAacFile(
+                    pcmData = combinedPcm,
+                    outputM4aFile = outputFile,
+                    sampleRate = targetSampleRate,
+                    channels = targetChannels,
+                    bitrate = 128000
+                )
+                if (!ok) {
+                    if (outputFile.exists()) outputFile.delete()
+                    return Result.failure(IllegalStateException("Không thể mã hóa tệp âm thanh ghép nối sang AAC."))
                 }
             }
 
-            Log.d(TAG, "Ghép nối thành công ${filesToConcat.size} tệp vào ${outputFile.name} (${outputFile.length()} bytes)")
-            outputFile.exists() && outputFile.length() > 0L
+            if (outputFile.exists() && outputFile.length() > 0L) {
+                Result.success("Ghép nối ${filesToConcat.size} đoạn âm thanh thành công (${outputFile.length()} bytes)")
+            } else {
+                Result.failure(IllegalStateException("Tệp âm thanh ghép nối đầu ra bị rỗng."))
+            }
         } catch (e: Exception) {
             Log.e(TAG, "Lỗi ghép nối tệp từ concat list: ${e.message}", e)
-            false
+            if (outputFile.exists()) outputFile.delete()
+            Result.failure(IllegalStateException("Lỗi ghép nối âm thanh: ${e.localizedMessage ?: e.message}", e))
         }
     }
 
     /**
-     * BƯỚC 3: Đóng gói MP4 và tối ưu FastStart
+     * BƯỚC 3: Đóng gói MP4 và kiểm tra tính hợp lệ
      */
-    private fun copyAndFinalizeMp4(inputFile: File, outputFile: File): Boolean {
+    private fun copyAndFinalizeMp4(inputFile: File, outputFile: File): Result<String> {
+        if (!inputFile.exists() || inputFile.length() == 0L) {
+            return Result.failure(IllegalStateException("Tệp MP4 trung gian không tồn tại hoặc rỗng."))
+        }
         return try {
-            inputFile.copyTo(outputFile, overwrite = true)
-            outputFile.exists() && outputFile.length() > 0L
+            if (inputFile.absolutePath != outputFile.absolutePath) {
+                inputFile.copyTo(outputFile, overwrite = true)
+            }
+            if (outputFile.exists() && outputFile.length() > 0L) {
+                Result.success("Đóng gói MP4 thành công: ${outputFile.name}")
+            } else {
+                Result.failure(IllegalStateException("Tệp MP4 đóng gói bị rỗng."))
+            }
         } catch (e: Exception) {
-            Log.e(TAG, "copyAndFinalizeMp4 error: ${e.message}", e)
-            false
+            if (outputFile.exists()) outputFile.delete()
+            Result.failure(IllegalStateException("Lỗi đóng gói MP4: ${e.localizedMessage ?: e.message}", e))
         }
     }
 
@@ -384,7 +462,7 @@ object FFmpegKit {
     private fun MediaFormat.getInteger(key: String, defaultValue: Int): Int {
         return try {
             if (containsKey(key)) getInteger(key) else defaultValue
-        } catch (e: Exception) {
+        } catch (_: Exception) {
             defaultValue
         }
     }

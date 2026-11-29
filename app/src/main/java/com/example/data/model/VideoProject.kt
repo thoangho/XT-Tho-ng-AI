@@ -2,6 +2,7 @@ package com.example.data.model
 
 import androidx.room.Entity
 import androidx.room.PrimaryKey
+import com.aistudio.dubstudio.vmqxrt.model.DubbingConfig
 import java.util.UUID
 
 enum class AspectRatio(val displayName: String, val ratioWidth: Int, val ratioHeight: Int, val defaultMaskY: Float) {
@@ -35,8 +36,6 @@ data class SubtitleConfig(
     val isBold: Boolean = true,
     val maxLines: Int = 2
 )
-
-typealias DubbingConfig = com.aistudio.dubstudio.vmqxrt.model.DubbingConfig
 
 
 @Entity(tableName = "video_projects")

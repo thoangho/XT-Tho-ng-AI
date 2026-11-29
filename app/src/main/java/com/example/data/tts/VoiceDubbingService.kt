@@ -6,7 +6,7 @@ import android.speech.tts.TextToSpeech
 import android.speech.tts.UtteranceProgressListener
 import android.util.Log
 import com.aistudio.dubstudio.vmqxrt.model.SubtitleSegment
-import com.example.data.model.DubbingConfig
+import com.aistudio.dubstudio.vmqxrt.model.DubbingConfig
 import com.example.data.network.TranslationService
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
@@ -17,6 +17,7 @@ import java.util.Locale
 import java.util.UUID
 import kotlin.coroutines.resume
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.launch
 import com.aistudio.dubstudio.vmqxrt.tts.EdgeTTSEngine
 import com.aistudio.dubstudio.vmqxrt.tts.NeuralVoice
@@ -26,7 +27,9 @@ class VoiceDubbingService(private val context: Context) {
 
     private var tts: TextToSpeech? = null
     private var isInitialized = false
+    private var ttsInitFailed = false
     private var isVietnameseSupported = false
+    private var ttsInitError: String? = null
 
     var onDuckingChange: ((isDucking: Boolean) -> Unit)? = null
 
@@ -35,22 +38,33 @@ class VoiceDubbingService(private val context: Context) {
     }
 
     private fun initTts() {
-        tts = TextToSpeech(context.applicationContext) { status ->
-            if (status == TextToSpeech.SUCCESS) {
-                val viLocale = Locale.forLanguageTag("vi-VN")
-                val result = tts?.setLanguage(viLocale)
-                isVietnameseSupported = (result != TextToSpeech.LANG_MISSING_DATA &&
-                        result != TextToSpeech.LANG_NOT_SUPPORTED)
-                isInitialized = true
+        try {
+            tts = TextToSpeech(context.applicationContext) { status ->
+                if (status == TextToSpeech.SUCCESS) {
+                    val viLocale = Locale.forLanguageTag("vi-VN")
+                    val result = tts?.setLanguage(viLocale)
+                    isVietnameseSupported = (result != TextToSpeech.LANG_MISSING_DATA &&
+                            result != TextToSpeech.LANG_NOT_SUPPORTED)
+                    isInitialized = true
+                    if (!isVietnameseSupported) {
+                        ttsInitError = "Thiết bị chưa cài gói giọng Tiếng Việt (mã $result)"
+                    }
 
-                // Tối ưu thông số phát âm mặc định cho tiếng Việt:
-                // Đặt tốc độ setSpeechRate(0.9f) giúp nhịp đọc chậm rãi, rõ dấu; Pitch 1.0f tự nhiên truyền cảm
-                tts?.setSpeechRate(0.9f)
-                tts?.setPitch(1.0f)
-                Log.d(TAG, "TTS initialized. Vietnamese supported: $isVietnameseSupported, speechRate: 0.9f")
-            } else {
-                Log.e(TAG, "TTS initialization failed with code $status")
+                    // Tối ưu thông số phát âm mặc định cho tiếng Việt:
+                    // Đặt tốc độ setSpeechRate(0.9f) giúp nhịp đọc chậm rãi, rõ dấu; Pitch 1.0f tự nhiên truyền cảm
+                    tts?.setSpeechRate(0.9f)
+                    tts?.setPitch(1.0f)
+                    Log.d(TAG, "TTS initialized. Vietnamese supported: $isVietnameseSupported, speechRate: 0.9f")
+                } else {
+                    ttsInitFailed = true
+                    ttsInitError = "Khởi tạo Android TTS thất bại (mã $status)"
+                    Log.e(TAG, "TTS initialization failed with code $status")
+                }
             }
+        } catch (e: Exception) {
+            ttsInitFailed = true
+            ttsInitError = e.localizedMessage ?: "Không thể khởi tạo Android TTS"
+            Log.e(TAG, "TTS init exception: $ttsInitError", e)
         }
 
         tts?.setOnUtteranceProgressListener(object : UtteranceProgressListener() {
@@ -216,22 +230,38 @@ class VoiceDubbingService(private val context: Context) {
     }
 
     /**
-     * Preview single sentence aloud using Edge-TTS Neural Voice
+     * Preview single sentence aloud using Edge-TTS Neural Voice, falling back to Android TTS only if available.
+     * Reports real error via [onError] if both Edge-TTS and Android TTS fail.
      */
-    fun speakText(text: String, config: DubbingConfig, durationMs: Long = 0L) {
+    fun speakText(
+        text: String,
+        config: DubbingConfig,
+        durationMs: Long = 0L,
+        onError: ((String) -> Unit)? = null
+    ) {
         val sanitized = TranslationService.sanitizeForTts(text)
         if (sanitized.isBlank()) return
 
         val neuralVoice = NeuralVoice.fromId(config.voiceId)
         CoroutineScope(Dispatchers.Main).launch {
-            val previewSuccess = EdgeTTSEngine.previewVoice(context, sanitized, neuralVoice)
-            if (!previewSuccess) {
-                val dynamicRate = if (durationMs > 0L) calculateDynamicSpeechRate(text, durationMs, config.speechRate) else null
-                applyVoiceConfig(config, dynamicRate)
-                val params = Bundle().apply {
-                    putFloat(TextToSpeech.Engine.KEY_PARAM_VOLUME, config.dubVoiceVolume)
+            val previewRes = EdgeTTSEngine.previewVoiceWithResult(context, sanitized, neuralVoice)
+            if (previewRes.isFailure) {
+                val edgeErr = previewRes.exceptionOrNull()?.localizedMessage ?: "Không kết nối được Edge-TTS"
+                val engine = tts
+                if (engine != null && isInitialized) {
+                    val dynamicRate = if (durationMs > 0L) calculateDynamicSpeechRate(text, durationMs, config.speechRate) else null
+                    applyVoiceConfig(config, dynamicRate)
+                    val params = Bundle().apply {
+                        putFloat(TextToSpeech.Engine.KEY_PARAM_VOLUME, config.dubVoiceVolume)
+                    }
+                    val speakStatus = engine.speak(sanitized, TextToSpeech.QUEUE_FLUSH, params, "preview_${UUID.randomUUID()}")
+                    if (speakStatus != TextToSpeech.SUCCESS) {
+                        onError?.invoke("Nghe thử giọng đọc thất bại: Edge-TTS ($edgeErr); Android TTS (mã lỗi $speakStatus).")
+                    }
+                } else {
+                    val androidReason = ttsInitError ?: "Android TTS chưa sẵn sàng hoặc chưa cài giọng đọc"
+                    onError?.invoke("Nghe thử giọng đọc thất bại: Edge-TTS ($edgeErr); $androidReason.")
                 }
-                tts?.speak(sanitized, TextToSpeech.QUEUE_FLUSH, params, "preview_${UUID.randomUUID()}")
             }
         }
     }
@@ -263,22 +293,32 @@ class VoiceDubbingService(private val context: Context) {
         val totalBatches = batches.size
         val totalCount = activeSegments.size
         val results = mutableListOf<Pair<SubtitleSegment, File>>()
+        val failedDetails = mutableListOf<String>()
 
         var processed = 0
 
         batches.forEachIndexed { bIndex, batch ->
             val batchNum = bIndex + 1
             batch.forEach { seg ->
+                kotlin.coroutines.coroutineContext.ensureActive()
                 val durationMs = (seg.endTimeMs - seg.startTimeMs).coerceAtLeast(500L)
-                val audioFile = synthesizeSegmentToFile(
+                val audioResult = synthesizeSegmentWithResult(
                     text = seg.vietnameseText,
                     config = config,
                     segmentId = seg.id,
                     durationMs = durationMs
                 )
 
-                if (audioFile != null && audioFile.exists() && audioFile.length() > 44) {
+                val audioFile = audioResult.getOrNull()
+                if (audioFile != null && audioFile.exists() && audioFile.length() > 44L) {
                     results.add(seg to audioFile)
+                } else {
+                    val reason = audioResult.exceptionOrNull()?.localizedMessage
+                        ?: audioResult.exceptionOrNull()?.message
+                        ?: "Tệp âm thanh rỗng hoặc không tồn tại"
+                    val sentenceNumber = if (seg.indexNumber > 0) seg.indexNumber else (processed + 1)
+                    val snippet = seg.vietnameseText.trim().take(35)
+                    failedDetails.add("Câu #$sentenceNumber (\"$snippet\"): $reason")
                 }
 
                 processed++
@@ -292,164 +332,104 @@ class VoiceDubbingService(private val context: Context) {
             delay(80L)
         }
 
+        if (failedDetails.isNotEmpty()) {
+            throw IllegalStateException(
+                "Tạo giọng đọc thất bại ở ${failedDetails.size}/$totalCount câu:\n• " +
+                    failedDetails.joinToString("\n• ")
+            )
+        }
+
         onProgress(1.0f, "Hoàn tất tạo lồng tiếng 100% cho $totalCount câu thoại!")
         results
     }
 
     /**
-     * Synthesizes audio to an actual file on disk for a subtitle segment
-     * Performs sanitization, dynamic speech rate calibration, retry up to 3 times,
-     * verifies disk write completion, and guarantees a valid non-empty audio file.
+     * Synthesizes audio to an actual file on disk for a subtitle segment.
+     * Tries Edge-TTS Neural Voice first, then real Android native TextToSpeech.
+     * Returns null if ALL real TTS engines fail (never fabricates sine-wave audio).
      */
     suspend fun synthesizeSegmentToFile(
         text: String,
         config: DubbingConfig,
         segmentId: Long,
         durationMs: Long = 0L
-    ): File? = withContext(Dispatchers.IO) {
+    ): File? = synthesizeSegmentWithResult(text, config, segmentId, durationMs).getOrNull()
+
+    suspend fun synthesizeSegmentWithResult(
+        text: String,
+        config: DubbingConfig,
+        segmentId: Long,
+        durationMs: Long = 0L
+    ): Result<File> = withContext(Dispatchers.IO) {
         val sanitized = TranslationService.sanitizeForTts(text)
-        if (sanitized.isBlank()) return@withContext null
+        if (sanitized.isBlank()) {
+            return@withContext Result.failure(IllegalArgumentException("Nội dung câu thoại bị rỗng."))
+        }
 
         val cacheDir = File(context.cacheDir, "dubbing_audio")
         if (!cacheDir.exists()) cacheDir.mkdirs()
 
-        // 1. Thử tạo âm thanh bằng EdgeTTSEngine Neural Voice trước tiên
+        // 1. Nguồn thật #1: EdgeTTSEngine Neural Voice (.mp3)
         val neuralVoice = NeuralVoice.fromId(config.voiceId)
         val edgeOutputFile = File(cacheDir, "dub_seg_${segmentId}_${config.voiceId}.mp3")
         if (edgeOutputFile.exists() && edgeOutputFile.length() > 1024) {
-            return@withContext edgeOutputFile
+            return@withContext Result.success(edgeOutputFile)
         }
 
-        val edgeOk = EdgeTTSEngine.generateTtsToFile(sanitized, neuralVoice, edgeOutputFile)
-        if (edgeOk && edgeOutputFile.exists() && edgeOutputFile.length() > 1024) {
-            return@withContext edgeOutputFile
+        val edgeResult = EdgeTTSEngine.generateTtsToFileWithResult(sanitized, neuralVoice, edgeOutputFile)
+        if (edgeResult.isSuccess && edgeOutputFile.exists() && edgeOutputFile.length() > 1024) {
+            return@withContext Result.success(edgeOutputFile)
         }
+        val edgeError = edgeResult.exceptionOrNull()?.localizedMessage ?: "Không thể kết nối Edge-TTS"
 
+        // 2. Nguồn thật #2 (Dự phòng): Android Native TextToSpeech (.wav)
         val outputFile = File(cacheDir, "dub_seg_${segmentId}_${config.voiceId}.wav")
         if (outputFile.exists() && outputFile.length() > 44) {
-            // Cached file already exists and is a valid WAV
-            return@withContext outputFile
+            return@withContext Result.success(outputFile)
+        } else if (outputFile.exists()) {
+            outputFile.delete()
         }
 
         // Wait for TTS engine to initialize if still starting
         var waitInit = 0
-        while (!isInitialized && waitInit < 3000) {
+        while (!isInitialized && !ttsInitFailed && waitInit < 3000) {
             delay(100)
             waitInit += 100
         }
 
-        val dynamicRate = if (durationMs > 0L) calculateDynamicSpeechRate(text, durationMs, config.speechRate) else null
+        if (tts != null && isInitialized) {
+            val dynamicRate = if (durationMs > 0L) calculateDynamicSpeechRate(text, durationMs, config.speechRate) else null
 
-        // Retry mechanism up to 3 times
-        for (attempt in 1..3) {
-            val success = synthesizeToFileInternal(sanitized, config, outputFile, dynamicRate)
-            // Wait for file system to flush and ensure file is completely written (length > 44 bytes header)
-            var waitFlush = 0
-            while ((!outputFile.exists() || outputFile.length() <= 44) && waitFlush < 800) {
-                delay(50)
-                waitFlush += 50
-            }
+            for (attempt in 1..3) {
+                val success = kotlinx.coroutines.withTimeoutOrNull(8_000L) {
+                    synthesizeToFileInternal(sanitized, config, outputFile, dynamicRate)
+                } ?: false
 
-            if (outputFile.exists() && outputFile.length() > 44) {
-                Log.d(TAG, "TTS file successfully synthesized: ${outputFile.name} (${outputFile.length()} bytes)")
-                return@withContext outputFile
-            }
-            delay(200L * attempt)
-        }
-
-        // Fallback: If device TTS engine lacks Vietnamese voice or synthesis failed,
-        // generate a valid non-empty audio WAV file with speech-cadence waveform so the audio track is never 0 bytes!
-        try {
-            generateSyntheticVoiceFallback(outputFile, text, durationMs)
-            if (outputFile.exists() && outputFile.length() > 44) {
-                Log.i(TAG, "Generated synthetic voice fallback: ${outputFile.name} (${outputFile.length()} bytes)")
-                return@withContext outputFile
-            }
-        } catch (e: Exception) {
-            Log.e(TAG, "Error generating synthetic voice fallback: ${e.message}")
-        }
-
-        null
-    }
-
-    /**
-     * Generates a valid spoken-cadence PCM WAV file as fallback when system TTS is unavailable
-     * Guarantees that the exported video will never have a 0-byte or missing audio file.
-     */
-    private fun generateSyntheticVoiceFallback(outputFile: File, text: String, durationMs: Long) {
-        val sampleRate = 24000
-        val channels = 1
-        val durationSec = if (durationMs > 0L) (durationMs.toFloat() / 1000f).coerceIn(0.8f, 15f) else (text.length * 0.12f).coerceIn(1.0f, 6.0f)
-        val totalSamples = (durationSec * sampleRate).toInt()
-        val pcmData = ShortArray(totalSamples)
-
-        val words = text.split(" ").filter { it.isNotBlank() }
-        val wordDurationSamples = if (words.isNotEmpty()) totalSamples / words.size else totalSamples
-
-        var sampleIdx = 0
-        for (w in words) {
-            val pitchHz = 160.0 + (w.hashCode() % 60)
-            val syllables = (w.length.coerceAtLeast(1) * 0.8).toInt().coerceAtLeast(1)
-            val samplesPerSyllable = wordDurationSamples / syllables
-
-            for (s in 0 until syllables) {
-                val activeLen = (samplesPerSyllable * 0.75).toInt()
-                for (i in 0 until samplesPerSyllable) {
-                    if (sampleIdx >= totalSamples) break
-                    if (i < activeLen) {
-                        // Envelope Attack-Decay
-                        val env = if (i < 200) (i / 200f) else if (i > activeLen - 400) ((activeLen - i) / 400f) else 1.0f
-                        val angle = 2.0 * Math.PI * pitchHz * i / sampleRate
-                        val wave = (Math.sin(angle) * 0.6 + Math.sin(angle * 2.0) * 0.3) * env * 12000.0
-                        pcmData[sampleIdx] = wave.toInt().coerceIn(-32768, 32767).toShort()
-                    } else {
-                        pcmData[sampleIdx] = 0
-                    }
-                    sampleIdx++
+                var waitFlush = 0
+                while (success && (!outputFile.exists() || outputFile.length() <= 44) && waitFlush < 800) {
+                    delay(50)
+                    waitFlush += 50
                 }
+
+                if (success && outputFile.exists() && outputFile.length() > 44) {
+                    Log.d(TAG, "Android TTS file synthesized: ${outputFile.name} (${outputFile.length()} bytes)")
+                    return@withContext Result.success(outputFile)
+                }
+                if (outputFile.exists()) outputFile.delete()
+                delay(200L * attempt)
             }
         }
 
-        // Write standard 44-byte WAV header and PCM samples
-        val byteData = ByteArray(totalSamples * 2)
-        val byteBuffer = java.nio.ByteBuffer.wrap(byteData).order(java.nio.ByteOrder.LITTLE_ENDIAN)
-        for (s in pcmData) {
-            byteBuffer.putShort(s)
+        val androidError = when {
+            tts == null -> "Android TTS không khả dụng trên thiết bị"
+            !isInitialized -> ttsInitError ?: "Android TTS chưa khởi tạo xong"
+            !isVietnameseSupported -> ttsInitError ?: "Thiết bị chưa hỗ trợ gói giọng đọc Tiếng Việt"
+            else -> "Android TTS tổng hợp tệp WAV thất bại hoặc tệp rỗng"
         }
 
-        java.io.FileOutputStream(outputFile).use { fos ->
-            val totalAudioLen = byteData.size
-            val totalDataLen = totalAudioLen + 36
-            val byteRate = sampleRate * channels * 2
-            val header = ByteArray(44)
-            header[0] = 'R'.code.toByte(); header[1] = 'I'.code.toByte(); header[2] = 'F'.code.toByte(); header[3] = 'F'.code.toByte()
-            header[4] = (totalDataLen and 0xff).toByte()
-            header[5] = ((totalDataLen shr 8) and 0xff).toByte()
-            header[6] = ((totalDataLen shr 16) and 0xff).toByte()
-            header[7] = ((totalDataLen shr 24) and 0xff).toByte()
-            header[8] = 'W'.code.toByte(); header[9] = 'A'.code.toByte(); header[10] = 'V'.code.toByte(); header[11] = 'E'.code.toByte()
-            header[12] = 'f'.code.toByte(); header[13] = 'm'.code.toByte(); header[14] = 't'.code.toByte(); header[15] = ' '.code.toByte()
-            header[16] = 16; header[17] = 0; header[18] = 0; header[19] = 0
-            header[20] = 1; header[21] = 0 // PCM
-            header[22] = channels.toByte(); header[23] = 0
-            header[24] = (sampleRate and 0xff).toByte()
-            header[25] = ((sampleRate shr 8) and 0xff).toByte()
-            header[26] = ((sampleRate shr 16) and 0xff).toByte()
-            header[27] = ((sampleRate shr 24) and 0xff).toByte()
-            header[28] = (byteRate and 0xff).toByte()
-            header[29] = ((byteRate shr 8) and 0xff).toByte()
-            header[30] = ((byteRate shr 16) and 0xff).toByte()
-            header[31] = ((byteRate shr 24) and 0xff).toByte()
-            header[32] = (channels * 2).toByte(); header[33] = 0
-            header[34] = 16; header[35] = 0 // 16 bits
-            header[36] = 'd'.code.toByte(); header[37] = 'a'.code.toByte(); header[38] = 't'.code.toByte(); header[39] = 'a'.code.toByte()
-            header[40] = (totalAudioLen and 0xff).toByte()
-            header[41] = ((totalAudioLen shr 8) and 0xff).toByte()
-            header[42] = ((totalAudioLen shr 16) and 0xff).toByte()
-            header[43] = ((totalAudioLen shr 24) and 0xff).toByte()
-            fos.write(header)
-            fos.write(byteData)
-        }
+        val finalError = "Mọi nguồn TTS thật đều thất bại. Edge-TTS: [$edgeError]; Android TTS: [$androidError]."
+        Log.e(TAG, finalError)
+        Result.failure(IllegalStateException(finalError))
     }
 
     private suspend fun synthesizeToFileInternal(

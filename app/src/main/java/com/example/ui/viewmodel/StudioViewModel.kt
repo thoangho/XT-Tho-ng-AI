@@ -7,10 +7,12 @@ import android.util.Log
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.example.data.local.StudioDatabase
+import com.example.data.remote.CloudProject
+import com.example.data.remote.CloudSubtitleSegment
 import com.aistudio.dubstudio.vmqxrt.data.ApiKeyManager
 import com.aistudio.dubstudio.vmqxrt.model.SubtitleSegment
 import com.aistudio.dubstudio.vmqxrt.network.GeminiAudioSubtitler
-import com.example.data.model.DubbingConfig
+import com.aistudio.dubstudio.vmqxrt.model.DubbingConfig
 import com.example.data.model.MaskConfig
 import com.example.data.model.SubtitleConfig
 import com.example.data.model.VideoProject
@@ -19,7 +21,7 @@ import com.example.data.network.TranslationService
 import com.example.data.repository.TranslationRepository
 import com.example.data.subtitle.SubtitleFileService
 import com.example.data.tts.VoiceDubbingService
-import com.example.data.video.AudioExtractorHelper
+import com.aistudio.dubstudio.vmqxrt.video.AudioExtractorHelper
 import com.example.data.video.FFmpegOptions
 import com.example.data.video.VideoExportService
 import com.example.data.video.VideoImportService
@@ -103,6 +105,7 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
     private val _dubbingStatusText = MutableStateFlow("Sẵn sàng")
     val dubbingStatusText: StateFlow<String> = _dubbingStatusText.asStateFlow()
 
+    private var processingJob: Job? = null
     private var renderJob: Job? = null
     private var playbackJob: Job? = null
     private var dubbingGenerationJob: Job? = null
@@ -377,7 +380,8 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     fun importCustomVideo(uri: Uri, context: Context) {
-        viewModelScope.launch {
+        processingJob?.cancel()
+        processingJob = viewModelScope.launch {
             _uiState.update {
                 it.copy(
                     isProcessing = true,
@@ -414,15 +418,18 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
                     )
                 }
                 showNotice("✅ Đã nạp thành công: \"${result.project.title}\" (${result.project.durationMs / 1000}s, ${result.segments.size} câu phụ đề)!")
-            } catch (e: Exception) {
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                _uiState.update { it.copy(isProcessing = false, processingProgress = 0f) }
+            } catch (t: Throwable) {
                 _uiState.update { it.copy(isProcessing = false) }
-                showNotice("❌ Không thể nạp video: ${e.localizedMessage ?: "Vui lòng thử lại"}")
+                showNotice("❌ Không thể nạp video: ${t.localizedMessage ?: t.message ?: "Vui lòng thử lại"}")
             }
         }
     }
 
     fun importVideoFromUrl(videoUrl: String, customTitle: String?, context: Context) {
-        viewModelScope.launch {
+        processingJob?.cancel()
+        processingJob = viewModelScope.launch {
             _uiState.update {
                 it.copy(
                     isProcessing = true,
@@ -459,9 +466,11 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
                     )
                 }
                 showNotice("✅ Đã tải video thành công: \"${result.project.title}\"!")
-            } catch (e: Exception) {
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                _uiState.update { it.copy(isProcessing = false, processingProgress = 0f) }
+            } catch (t: Throwable) {
                 _uiState.update { it.copy(isProcessing = false) }
-                showNotice("❌ Lỗi khi tải video từ liên kết: ${e.localizedMessage ?: "Vui lòng thử lại"}")
+                showNotice("❌ Lỗi khi tải video từ liên kết: ${t.localizedMessage ?: t.message ?: "Vui lòng thử lại"}")
             }
         }
     }
@@ -574,7 +583,11 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
             else ->
                 "Xin chào, tôi là Hoài Mỹ, giọng đọc truyền cảm chuẩn mực."
         }
-        dubbingService.speakText(introSentence, updatedDub)
+        dubbingService.speakText(
+            text = introSentence,
+            config = updatedDub,
+            onError = { err -> showNotice("❌ $err") }
+        )
     }
 
     fun updateSegmentText(segmentId: Long, newVietnameseText: String) {
@@ -634,6 +647,18 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
                 userApiKey = _uiState.value.userApiKey,
                 videoTitle = _uiState.value.activeProject?.title ?: ""
             )
+            if (!result.isSuccess || result.vietnameseText.isBlank()) {
+                val errMsg = result.warning ?: "Mọi nguồn dịch thuật AI và dự phòng đều thất bại."
+                _uiState.update {
+                    it.copy(
+                        errorAlertTitle = "Lỗi dịch thuật",
+                        errorAlertMessage = errMsg
+                    )
+                }
+                showNotice("❌ $errMsg")
+                return@launch
+            }
+
             val updated = segment.copy(
                 vietnameseText = result.vietnameseText,
                 isEdited = false
@@ -645,10 +670,14 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
                 _uiState.update { it.copy(segments = segments) }
                 subtitleDao.updateSubtitle(updated)
                 showNotice("✅ Đã dịch chuẩn (${result.engineUsed}): \"${result.vietnameseText}\"")
-                // Preview dubbing audio
                 val dubConfig = _uiState.value.activeProject?.dubbingConfig ?: DubbingConfig()
                 val segDuration = (segment.endTimeMs - segment.startTimeMs).coerceAtLeast(500L)
-                dubbingService.speakText(result.vietnameseText, dubConfig, segDuration)
+                dubbingService.speakText(
+                    text = result.vietnameseText,
+                    config = dubConfig,
+                    durationMs = segDuration,
+                    onError = { err -> showNotice("❌ $err") }
+                )
             }
         }
     }
@@ -704,13 +733,17 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
                 }
                 showNotice("✅ Đã dịch chuẩn lại toàn bộ ${updatedList.size} câu (Tối ưu 1 lần gọi API hàng loạt)!")
             } catch (e: Exception) {
+                val errMsg = e.localizedMessage ?: e.message ?: "Mọi nguồn dịch thuật đều thất bại"
                 _uiState.update {
                     it.copy(
                         isRetranslatingAll = false,
-                        retranslateStatusMessage = "Lỗi khi dịch: ${e.message}"
+                        translationSuccessful = false,
+                        retranslateStatusMessage = "Lỗi khi dịch: $errMsg",
+                        errorAlertTitle = "Lỗi dịch thuật hàng loạt",
+                        errorAlertMessage = "Không thể dịch hàng loạt: $errMsg"
                     )
                 }
-                showNotice("Lỗi khi dịch: ${e.message}")
+                showNotice("❌ Lỗi khi dịch: $errMsg")
             }
         }
     }
@@ -733,7 +766,8 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
             return
         }
 
-        viewModelScope.launch {
+        processingJob?.cancel()
+        processingJob = viewModelScope.launch {
             _uiState.update {
                 it.copy(
                     isProcessing = true,
@@ -774,9 +808,11 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
                 val successMessage = "✅ Đã tải thành công ${result.segments.size} câu phụ đề!\n" +
                         "Thuật toán co giãn: ${originalDurationSec}s ➔ ${targetDurationSec}s (Tỷ lệ $ratioPercent%, vừa khít 100% video)."
                 showNotice(successMessage)
-            } catch (e: Exception) {
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                _uiState.update { it.copy(isProcessing = false, processingProgress = 0f) }
+            } catch (t: Throwable) {
                 _uiState.update { it.copy(isProcessing = false) }
-                showNotice("Lỗi khi tải file phụ đề: ${e.message}")
+                showNotice("Lỗi khi tải file phụ đề: ${t.localizedMessage ?: t.message}")
             }
         }
     }
@@ -806,7 +842,11 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
 
     fun previewVoiceForSegment(segment: SubtitleSegment) {
         val dubConfig = _uiState.value.activeProject?.dubbingConfig ?: DubbingConfig()
-        dubbingService.speakText(segment.vietnameseText, dubConfig)
+        dubbingService.speakText(
+            text = segment.vietnameseText,
+            config = dubConfig,
+            onError = { err -> showNotice("❌ $err") }
+        )
     }
 
     fun stopSpeaking() {
@@ -965,19 +1005,34 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
                     Toast.LENGTH_LONG
                 ).show()
                 showNotice("🎉 Lồng tiếng AI hoàn tất! Đã tạo thành công ${dubbedAudioFiles.size}/$totalCount tệp âm thanh.")
-            } catch (e: Exception) {
+            } catch (e: kotlinx.coroutines.CancellationException) {
                 _dubbingProgress.value = 0
-                _dubbingStatusText.value = "Thất bại khi tạo lồng tiếng"
+                _dubbingStatusText.value = "Đã dừng lồng tiếng"
                 _uiState.update {
                     it.copy(
                         isDubbingGenerating = false,
                         isDubbingPlaying = false,
                         dubbingGenerationProgress = 0f,
                         dubbingProgressInt = 0,
-                        dubbingStatusMessage = "Thất bại khi tạo lồng tiếng"
+                        dubbingStatusMessage = "Đã dừng lồng tiếng"
                     )
                 }
-                val errMsg = "Thất bại khi tạo lồng tiếng: ${e.localizedMessage ?: "Vui lòng thử lại"}"
+            } catch (t: Throwable) {
+                _dubbingProgress.value = 0
+                _dubbingStatusText.value = "Thất bại khi tạo lồng tiếng"
+                val detail = t.localizedMessage ?: t.message ?: t.javaClass.simpleName
+                val errMsg = "Thất bại khi tạo lồng tiếng: $detail"
+                _uiState.update {
+                    it.copy(
+                        isDubbingGenerating = false,
+                        isDubbingPlaying = false,
+                        dubbingGenerationProgress = 0f,
+                        dubbingProgressInt = 0,
+                        dubbingStatusMessage = "Thất bại khi tạo lồng tiếng",
+                        errorAlertTitle = "Lỗi tạo lồng tiếng",
+                        errorAlertMessage = detail
+                    )
+                }
                 Toast.makeText(getApplication(), errMsg, Toast.LENGTH_LONG).show()
                 showNotice(errMsg)
             }
@@ -1162,7 +1217,12 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
             if (_uiState.value.isPlaying) {
                 val dubConfig = _uiState.value.activeProject?.dubbingConfig ?: DubbingConfig()
                 val segDuration = (currentSeg.endTimeMs - currentSeg.startTimeMs).coerceAtLeast(500L)
-                dubbingService.speakText(currentSeg.vietnameseText, dubConfig, segDuration)
+                dubbingService.speakText(
+                    text = currentSeg.vietnameseText,
+                    config = dubConfig,
+                    durationMs = segDuration,
+                    onError = { err -> showNotice("❌ $err") }
+                )
             }
         }
     }
@@ -1190,7 +1250,8 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
         val userApiKeyInput = _uiState.value.userApiKey
         val engineName = "XThoáng AI (Firebase AI Logic - Gemini 3.8 Flash)"
 
-        viewModelScope.launch {
+        processingJob?.cancel()
+        processingJob = viewModelScope.launch {
             _uiState.update {
                 it.copy(
                     isProcessing = true,
@@ -1222,7 +1283,8 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
                                 processingProgress = 0.2f
                             )
                         }
-                        val extracted = AudioExtractorHelper.extractAudioFromVideo(getApplication(), videoFile)
+                        val extractedResult = AudioExtractorHelper.extractAudioFromVideoWithResult(getApplication(), videoFile)
+                        val extracted = extractedResult.getOrNull()
                         if (extracted != null && extracted.audioFile.exists()) {
                             addLog("-> Đã tách xong âm thanh (${extracted.durationMs / 1000}s). Đang gửi luồng Audio lên Firebase AI Logic (Gemini 3.8 Flash) để bóc tách lời thoại & tạo phụ đề...")
                             _uiState.update {
@@ -1254,9 +1316,13 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
                                 rawSource = transcribedSegments
                             }
                         } else {
-                            aiTranscriptionError = "Không thể tách luồng âm thanh từ video này."
+                            aiTranscriptionError = extractedResult.exceptionOrNull()?.localizedMessage
+                                ?: "Không thể tách luồng âm thanh từ video này."
                             addLog("⚠️ $aiTranscriptionError")
                         }
+                    } else {
+                        aiTranscriptionError = "Tệp video nguồn không tồn tại trên thiết bị: ${videoFile.absolutePath}"
+                        addLog("⚠️ $aiTranscriptionError")
                     }
                 }
 
@@ -1348,6 +1414,14 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
                     )
                 }
                 showNotice("✅ Đã dịch xong phụ đề & tự động xuất file .SRT/.TXT vào thư mục Download/XThoang_AI! Hãy kiểm tra nội dung trước khi sang bước lồng tiếng.")
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                _uiState.update {
+                    it.copy(
+                        isProcessing = false,
+                        processingProgress = 0f,
+                        processingStageTitle = "Đã hủy tiến trình."
+                    )
+                }
             } catch (e: ApiKeyException) {
                 _uiState.update {
                     it.copy(
@@ -1357,12 +1431,13 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
                         showApiKeyDialog = true
                     )
                 }
-            } catch (e: Exception) {
+            } catch (t: Throwable) {
                 _uiState.update {
                     it.copy(
                         isProcessing = false,
+                        translationSuccessful = false,
                         errorAlertTitle = "Quá trình dịch thất bại",
-                        errorAlertMessage = "Quá trình dịch thất bại: ${e.localizedMessage ?: "Vui lòng kiểm tra lại kết nối mạng hoặc thử lại."}"
+                        errorAlertMessage = "Quá trình dịch thất bại: ${t.localizedMessage ?: t.message ?: "Vui lòng kiểm tra lại kết nối mạng hoặc thử lại."}"
                     )
                 }
             }
@@ -1395,7 +1470,8 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
             return
         }
 
-        viewModelScope.launch {
+        dubbingGenerationJob?.cancel()
+        dubbingGenerationJob = viewModelScope.launch {
             _uiState.update {
                 it.copy(
                     isDubbingGenerating = true,
@@ -1423,6 +1499,10 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
                             dubbingStatusMessage = statusFormatted
                         )
                     }
+                }
+
+                if (dubbedAudioFiles.isEmpty()) {
+                    throw IllegalStateException("Không tạo được tệp âm thanh lồng tiếng nào.")
                 }
 
                 _uiState.update {
@@ -1453,19 +1533,31 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
 
                 Toast.makeText(getApplication(), "Lồng tiếng AI hoàn tất! Đã lưu: ${masterAudioFile.name}", Toast.LENGTH_LONG).show()
                 showNotice("🎙️ Đã tạo xong file âm thanh lồng tiếng độc lập: ${masterAudioFile.name} và lưu vào thư mục Download/XThoang_AI!")
-            } catch (e: Exception) {
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                _dubbingProgress.value = 0
+                _dubbingStatusText.value = "Đã dừng lồng tiếng"
+                _uiState.update {
+                    it.copy(
+                        isDubbingGenerating = false,
+                        dubbingGenerationProgress = 0f,
+                        dubbingProgressInt = 0,
+                        dubbingStatusMessage = "Đã dừng lồng tiếng"
+                    )
+                }
+            } catch (t: Throwable) {
                 _dubbingProgress.value = 0
                 _dubbingStatusText.value = "Thất bại khi tạo lồng tiếng"
+                val detail = t.localizedMessage ?: t.message ?: t.javaClass.simpleName
                 _uiState.update {
                     it.copy(
                         isDubbingGenerating = false,
                         dubbingGenerationProgress = 0f,
                         dubbingProgressInt = 0,
                         errorAlertTitle = "Lỗi tạo lồng tiếng",
-                        errorAlertMessage = "Không thể tạo file lồng tiếng: ${e.localizedMessage ?: "Vui lòng thử lại"}"
+                        errorAlertMessage = "Không thể tạo file lồng tiếng: $detail"
                     )
                 }
-                Toast.makeText(getApplication(), "Thất bại khi tạo lồng tiếng: ${e.localizedMessage ?: "Vui lòng thử lại"}", Toast.LENGTH_LONG).show()
+                Toast.makeText(getApplication(), "Thất bại khi tạo lồng tiếng: $detail", Toast.LENGTH_LONG).show()
             }
         }
     }
@@ -1560,12 +1652,13 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
                     )
                 }
                 showNotice("Đã hủy tiến trình xuất video theo yêu cầu.")
-            } catch (e: Exception) {
+            } catch (t: Throwable) {
+                val detail = t.localizedMessage ?: t.message ?: t.javaClass.simpleName
                 _uiState.update {
                     it.copy(
                         isRenderingFFmpeg = false,
                         errorAlertTitle = "Lỗi xuất video",
-                        errorAlertMessage = "Không thể xuất video: ${e.localizedMessage ?: "Vui lòng thử lại"}"
+                        errorAlertMessage = "Không thể xuất video: $detail"
                     )
                 }
             }
@@ -1630,9 +1723,17 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
         val project = _uiState.value.activeProject ?: return
         val segments = _uiState.value.segments
         viewModelScope.launch {
-            val file = VideoExportService.exportSrtFile(getApplication(), project, segments)
-            _uiState.update { it.copy(lastExportedSrt = file) }
-            showNotice("Đã lưu file phụ đề: ${file.name}")
+            try {
+                val file = VideoExportService.exportSrtFile(getApplication(), project, segments)
+                _uiState.update { it.copy(lastExportedSrt = file) }
+                showNotice("Đã lưu file phụ đề: ${file.name}")
+            } catch (e: Exception) {
+                val errMsg = e.localizedMessage ?: e.message ?: "Không thể xuất file SRT"
+                _uiState.update {
+                    it.copy(errorAlertTitle = "Lỗi xuất phụ đề", errorAlertMessage = errMsg)
+                }
+                showNotice("❌ Lỗi xuất phụ đề: $errMsg")
+            }
         }
     }
 
@@ -1640,9 +1741,17 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
         val project = _uiState.value.activeProject ?: return
         val segments = _uiState.value.segments
         viewModelScope.launch {
-            val file = VideoExportService.exportTranscriptFile(getApplication(), project, segments)
-            _uiState.update { it.copy(lastExportedTxt = file) }
-            showNotice("Đã lưu bản kịch bản thoại: ${file.name}")
+            try {
+                val file = VideoExportService.exportTranscriptFile(getApplication(), project, segments)
+                _uiState.update { it.copy(lastExportedTxt = file) }
+                showNotice("Đã lưu bản kịch bản thoại: ${file.name}")
+            } catch (e: Exception) {
+                val errMsg = e.localizedMessage ?: e.message ?: "Không thể xuất kịch bản TXT"
+                _uiState.update {
+                    it.copy(errorAlertTitle = "Lỗi xuất kịch bản", errorAlertMessage = errMsg)
+                }
+                showNotice("❌ Lỗi xuất kịch bản: $errMsg")
+            }
         }
     }
 
@@ -1651,7 +1760,9 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     fun shareExportedFile(file: File, mimeType: String) {
-        VideoExportService.shareFile(getApplication(), file, mimeType)
+        VideoExportService.shareFile(getApplication(), file, mimeType).onFailure { err ->
+            showNotice("❌ Không thể chia sẻ tệp ${file.name}: ${err.localizedMessage ?: err.message}")
+        }
     }
 
     fun downloadFileToDevice(file: File, mimeType: String) {
@@ -1661,13 +1772,15 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
                 _uiState.update { it.copy(lastDownloadedFileName = file.name) }
                 showNotice("📥 Đã tải file vào thư mục Download/XThoang_AI: ${file.name}")
             } else {
-                showNotice("Đã lưu file thành công tại: ${file.name}")
+                showNotice("❌ Không thể lưu tệp vào Download/XThoang_AI: ${file.name} (kiểm tra quyền lưu trữ hoặc tệp nguồn).")
             }
         }
     }
 
     fun openExportedFile(file: File, mimeType: String) {
-        VideoExportService.openFileWithSystemViewer(getApplication(), file, mimeType)
+        VideoExportService.openFileWithSystemViewer(getApplication(), file, mimeType).onFailure { err ->
+            showNotice("❌ Không thể mở tệp ${file.name}: ${err.localizedMessage ?: err.message}")
+        }
     }
 
     private fun addLog(log: String) {
@@ -1684,6 +1797,19 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
 
     fun dismissProcessingDialog() {
         _uiState.update { it.copy(isProcessing = false) }
+    }
+
+    fun cancelProcessing() {
+        processingJob?.cancel()
+        processingJob = null
+        _uiState.update {
+            it.copy(
+                isProcessing = false,
+                processingProgress = 0f,
+                processingStageTitle = "Đã hủy tiến trình."
+            )
+        }
+        showNotice("Đã hủy tiến trình đang xử lý.")
     }
 
     /**
@@ -1715,6 +1841,35 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
     fun refreshBatteryStatus() {
         val current = BatteryHelper.getBatteryInfo(getApplication())
         _uiState.update { it.copy(batteryInfo = current) }
+    }
+
+    fun restoreFromCloudProject(
+        cloudProject: CloudProject,
+        cloudSegments: List<CloudSubtitleSegment>
+    ) {
+        viewModelScope.launch {
+            val localProject = cloudProject.toLocalProject()
+            val localSegments = cloudSegments.map { it.toLocalSegment(localProject.id) }
+            projectDao.insertProject(localProject)
+            subtitleDao.deleteSubtitlesForProject(localProject.id)
+            if (localSegments.isNotEmpty()) {
+                subtitleDao.insertSubtitles(localSegments)
+            }
+            val savedSegments = subtitleDao.getSubtitlesList(localProject.id)
+            _uiState.update {
+                it.copy(
+                    activeProject = localProject,
+                    hasVideoLoaded = true,
+                    segments = savedSegments,
+                    currentPlaybackTimeMs = 0L,
+                    isPlaying = false,
+                    isDubbingPlaying = false,
+                    isSubtitlesConfirmed = savedSegments.isNotEmpty() && savedSegments.all { seg -> seg.isApproved },
+                    selectedTab = 0
+                )
+            }
+            showNotice("☁️ Đã nạp dự án \"${localProject.title}\" (${savedSegments.size} phụ đề) từ Cloud.")
+        }
     }
 
     override fun onCleared() {

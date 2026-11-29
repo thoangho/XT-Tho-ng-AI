@@ -82,15 +82,13 @@ fun FFmpegRenderOverlayDialog(
 ) {
     val context = LocalContext.current
 
-    // Quản lý cờ WindowManager: Khóa chạm nền và Giữ sáng màn hình
+    // Quản lý cờ WindowManager: Giữ sáng màn hình (không dùng FLAG_NOT_TOUCHABLE)
     DisposableEffect(Unit) {
         val window = (context as? Activity)?.window
         window?.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
-        window?.addFlags(WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE)
 
         onDispose {
             window?.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
-            window?.clearFlags(WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE)
         }
     }
 
@@ -260,7 +258,7 @@ fun FFmpegRenderOverlayDialog(
                                 modifier = Modifier.size(16.dp)
                             )
                             Text(
-                                text = "Khóa tương tác & Giữ sáng màn hình đang bật để chống gián đoạn",
+                                text = "Màn hình luôn sáng trong khi xuất video (bấm Hủy bất cứ lúc nào)",
                                 color = StudioCyan,
                                 fontSize = 11.sp,
                                 fontWeight = FontWeight.Medium

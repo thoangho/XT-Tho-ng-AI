@@ -22,13 +22,15 @@ import android.os.Environment
 import android.provider.MediaStore
 import android.util.Log
 import androidx.core.content.FileProvider
-import com.example.data.model.DubbingConfig
+import com.aistudio.dubstudio.vmqxrt.model.DubbingConfig
 import com.example.data.model.MaskConfig
 import com.example.data.model.SubtitleConfig
 import com.aistudio.dubstudio.vmqxrt.model.SubtitleSegment
 import com.example.data.model.VideoProject
 import com.example.data.tts.VoiceDubbingService
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
 import java.io.File
 import java.io.FileInputStream
@@ -255,8 +257,11 @@ object VideoExportService {
     /**
      * Opens an exported video/subtitle file using standard Android system app
      */
-    fun openExportedFile(context: Context, file: File, mimeType: String = "video/mp4") {
-        try {
+    fun openExportedFile(context: Context, file: File, mimeType: String = "video/mp4"): Result<Unit> {
+        return try {
+            if (!file.exists() || file.length() == 0L) {
+                return Result.failure(IllegalStateException("Tệp không tồn tại hoặc rỗng: ${file.name}"))
+            }
             val uri = FileProvider.getUriForFile(
                 context,
                 "${context.packageName}.fileprovider",
@@ -268,20 +273,25 @@ object VideoExportService {
                 addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
             }
             context.startActivity(intent)
+            Result.success(Unit)
         } catch (e: Exception) {
             Log.e(TAG, "Cannot open file: ${e.message}")
+            Result.failure(e)
         }
     }
 
-    fun openFileWithSystemViewer(context: Context, file: File, mimeType: String = "video/mp4") {
-        openExportedFile(context, file, mimeType)
+    fun openFileWithSystemViewer(context: Context, file: File, mimeType: String = "video/mp4"): Result<Unit> {
+        return openExportedFile(context, file, mimeType)
     }
 
     /**
      * Native Android Share Intent for exported files
      */
-    fun shareExportedFile(context: Context, file: File, mimeType: String = "video/mp4") {
-        try {
+    fun shareExportedFile(context: Context, file: File, mimeType: String = "video/mp4"): Result<Unit> {
+        return try {
+            if (!file.exists() || file.length() == 0L) {
+                return Result.failure(IllegalStateException("Tệp chia sẻ không tồn tại hoặc rỗng: ${file.name}"))
+            }
             val uri = FileProvider.getUriForFile(
                 context,
                 "${context.packageName}.fileprovider",
@@ -294,21 +304,25 @@ object VideoExportService {
                 addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
                 addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
             }
-            context.startActivity(Intent.createChooser(intent, "Chia sẻ ${file.name}"))
+            context.startActivity(Intent.createChooser(intent, "Chia sẻ ${file.name}").apply {
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            })
+            Result.success(Unit)
         } catch (e: Exception) {
             Log.e(TAG, "Cannot share file: ${e.message}")
+            Result.failure(e)
         }
     }
 
-    fun shareFile(context: Context, file: File, mimeType: String = "video/mp4") {
-        shareExportedFile(context, file, mimeType)
+    fun shareFile(context: Context, file: File, mimeType: String = "video/mp4"): Result<Unit> {
+        return shareExportedFile(context, file, mimeType)
     }
 
     /**
-     * Resolves the genuine source video file from project URI or fallback assets
+     * Resolves the genuine source video file from project URI or bundled sample assets (no fake generated video).
      */
     fun resolveSourceVideoFile(context: Context, project: VideoProject): File {
-        var file: File? = when {
+        val file: File? = when {
             project.videoUri.startsWith("file://") -> File(project.videoUri.removePrefix("file://"))
             project.videoUri.startsWith("/") -> File(project.videoUri)
             else -> null
@@ -318,35 +332,37 @@ object VideoExportService {
             return file
         }
 
-        val sampleAssetCandidate = when {
-            project.id.contains("tech") -> "sample_tech_review.mp4"
-            project.id.contains("office") -> "sample_office_comedy.mp4"
-            project.id.contains("vlog") -> "sample_daily_vlog.mp4"
-            else -> "sample_douyin_street_food.mp4"
-        }
+        if (project.isSample || project.id.startsWith("sample_")) {
+            val sampleAssetCandidate = when {
+                project.id.contains("tech") -> "sample_tech_review.mp4"
+                project.id.contains("office") -> "sample_office_comedy.mp4"
+                project.id.contains("vlog") -> "sample_daily_vlog.mp4"
+                else -> "sample_douyin_street_food.mp4"
+            }
 
-        val fallbackSource = File(context.filesDir, "sample_videos/$sampleAssetCandidate")
-        if (!fallbackSource.exists() || fallbackSource.length() < 1000) {
-            fallbackSource.parentFile?.mkdirs()
-            var assetLoaded = false
+            val fallbackSource = File(context.filesDir, "sample_videos/$sampleAssetCandidate")
+            if (fallbackSource.exists() && fallbackSource.length() > 1000) {
+                return fallbackSource
+            }
             try {
                 val list = context.assets.list("sample_videos") ?: emptyArray()
                 if (list.contains(sampleAssetCandidate)) {
+                    fallbackSource.parentFile?.mkdirs()
                     context.assets.open("sample_videos/$sampleAssetCandidate").use { input ->
                         FileOutputStream(fallbackSource).use { output ->
                             input.copyTo(output)
                         }
                     }
-                    assetLoaded = fallbackSource.exists() && fallbackSource.length() > 1000
+                    if (fallbackSource.exists() && fallbackSource.length() > 1000) {
+                        return fallbackSource
+                    }
                 }
             } catch (e: Exception) {
-                Log.d(TAG, "Asset $sampleAssetCandidate not found in assets, creating generated fallback video: ${e.message}")
-            }
-            if (!assetLoaded) {
-                createFallbackSampleVideo(fallbackSource, project.durationMs.coerceIn(5000L, 20000L))
+                Log.e(TAG, "Không thể đọc asset mẫu $sampleAssetCandidate: ${e.message}", e)
             }
         }
-        return fallbackSource
+
+        throw IllegalStateException("Không tìm thấy tệp video nguồn hợp lệ hoặc tệp đã bị xóa (${project.videoUri}).")
     }
 
     /**
@@ -398,33 +414,48 @@ object VideoExportService {
         val dubbedAudioFiles = mutableListOf<Pair<SubtitleSegment, File>>()
         if (voiceDubbingService != null) {
             val activeSegments = segments.filter { it.vietnameseText.isNotBlank() }
+            val failedSentences = mutableListOf<String>()
             activeSegments.forEachIndexed { idx, seg ->
+                kotlin.coroutines.coroutineContext.ensureActive()
                 val progress = 0.06f + 0.14f * ((idx + 1).toFloat() / activeSegments.size.toFloat())
                 onProgress(1, progress, "Đang tạo giọng đọc TTS [${idx + 1}/${activeSegments.size}]...")
-                val audioFile = voiceDubbingService.synthesizeSegmentToFile(
+                val audioResult = voiceDubbingService.synthesizeSegmentWithResult(
                     text = seg.vietnameseText,
                     config = project.dubbingConfig,
                     segmentId = seg.id,
                     durationMs = seg.durationMs
                 )
-                if (audioFile != null && audioFile.exists() && audioFile.length() > 44) {
+                val audioFile = audioResult.getOrNull()
+                if (audioFile != null && audioFile.exists() && audioFile.length() > 44L) {
                     dubbedAudioFiles.add(seg to audioFile)
+                } else {
+                    val reason = audioResult.exceptionOrNull()?.localizedMessage
+                        ?: audioResult.exceptionOrNull()?.message
+                        ?: "Tệp âm thanh rỗng hoặc không tồn tại"
+                    val sentenceNumber = if (seg.indexNumber > 0) seg.indexNumber else (idx + 1)
+                    val snippet = seg.vietnameseText.trim().take(35)
+                    failedSentences.add("Câu #$sentenceNumber (\"$snippet\"): $reason")
                 }
+            }
+            if (failedSentences.isNotEmpty()) {
+                throw IllegalStateException(
+                    "Tạo giọng đọc lồng tiếng thất bại ở ${failedSentences.size}/${activeSegments.size} câu:\n• " +
+                        failedSentences.joinToString("\n• ")
+                )
             }
         }
 
         // STEP 2: Hòa âm thông minh (Audio Ducking: Giảm nhạc nền khi có tiếng nói) & mã hóa sang AAC chuẩn
-        onProgress(1, 0.22f, "Đang hòa âm (Audio Ducking) & mã hóa rãnh âm thanh AAC...")
-        val masterAacFile = try {
+        val masterAacFile: File? = if (dubbedAudioFiles.isNotEmpty()) {
+            onProgress(1, 0.22f, "Đang hòa âm (Audio Ducking) & mã hóa rãnh âm thanh AAC...")
             prepareMasterAudioTrack(
                 context = context,
                 sourceVideoFile = sourceVideoFile,
                 durationMs = project.durationMs.coerceAtLeast(3000L),
                 ttsSegments = dubbedAudioFiles,
                 dubbingConfig = project.dubbingConfig
-            )
-        } catch (e: Exception) {
-            Log.e(TAG, "Audio mixing failed: ${e.message}", e)
+            ) ?: throw IllegalStateException("Không thể tạo rãnh âm thanh hòa âm AAC để ghép vào video.")
+        } else {
             null
         }
 
@@ -443,27 +474,24 @@ object VideoExportService {
                 options = options,
                 onProgress = onProgress
             )
-        } catch (e: Exception) {
-            failureReason = e.message
-            Log.e(TAG, "Hardware MediaCodec burn-in error: ${e.message}", e)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (t: Throwable) {
+            failureReason = t.localizedMessage ?: t.message ?: t.javaClass.simpleName
+            Log.e(TAG, "Hardware MediaCodec burn-in error: $failureReason", t)
+        } finally {
+            try {
+                if (masterAacFile != null && masterAacFile.exists()) {
+                    masterAacFile.delete()
+                }
+            } catch (_: Exception) {}
         }
 
-        // Failsafe: If hardware encoder had an unexpected issue, fallback to remuxing
+        // Không che giấu lỗi bằng copy container gốc nếu burn-in thất bại
         if (!burnInSuccess || !outputFile.exists() || outputFile.length() < 1000) {
-            Log.w(TAG, "Burn-in did not complete ($failureReason). Falling back to direct container copy.")
-            sourceVideoFile.copyTo(outputFile, overwrite = true)
-        }
-
-        // Clean up temporary master AAC file
-        try {
-            if (masterAacFile != null && masterAacFile.exists()) {
-                masterAacFile.delete()
-            }
-        } catch (_: Exception) {}
-
-        // Validate that MP4 is non-empty and accessible
-        if (!outputFile.exists() || outputFile.length() <= 0) {
-            throw IllegalStateException("Không thể ghi tệp video MP4: Tệp rỗng hoặc không tồn tại.")
+            if (outputFile.exists()) outputFile.delete()
+            val detail = failureReason ?: "Bộ mã hóa video MediaCodec/MediaMuxer không tạo được tệp MP4 hợp lệ."
+            throw IllegalStateException("Xuất video thất bại: $detail")
         }
 
         // Companion export: SRT and Transcript TXT
@@ -538,11 +566,8 @@ object VideoExportService {
             var audioTrackInExtractor = -1
             var audioFormat: MediaFormat? = null
 
-            val audioSourceFile = if (masterAudioAacFile != null && masterAudioAacFile.exists() && masterAudioAacFile.length() > 100) {
-                masterAudioAacFile
-            } else {
-                sourceVideoFile
-            }
+            val hasRequiredMasterAudio = masterAudioAacFile != null && masterAudioAacFile.exists() && masterAudioAacFile.length() > 100
+            val audioSourceFile = if (hasRequiredMasterAudio) masterAudioAacFile!! else sourceVideoFile
 
             try {
                 extractor.setDataSource(audioSourceFile.absolutePath)
@@ -556,7 +581,14 @@ object VideoExportService {
                     }
                 }
             } catch (e: Exception) {
+                if (hasRequiredMasterAudio) {
+                    throw IllegalStateException("Không thể đọc rãnh âm thanh lồng tiếng đã trộn: ${e.localizedMessage ?: e.message}", e)
+                }
                 Log.w(TAG, "Audio source extraction setup failed: ${e.message}")
+            }
+
+            if (hasRequiredMasterAudio && (audioTrackInExtractor == -1 || audioFormat == null)) {
+                throw IllegalStateException("Rãnh âm thanh lồng tiếng không có audio track hợp lệ.")
             }
 
             // Setup Video Encoder (H.264 / AVC)
@@ -602,12 +634,7 @@ object VideoExportService {
                         audioBufferInfo.presentationTimeUs = currentPts
                         audioBufferInfo.flags = extractor.sampleFlags
                         if ((extractor.sampleFlags and MediaCodec.BUFFER_FLAG_CODEC_CONFIG) == 0) {
-                            try {
-                                muxer.writeSampleData(muxerAudioTrack, audioBuffer, audioBufferInfo)
-                            } catch (e: Exception) {
-                                Log.w(TAG, "Audio sample write warning: ${e.message}")
-                                break
-                            }
+                            muxer.writeSampleData(muxerAudioTrack, audioBuffer, audioBufferInfo)
                         }
                         extractor.advance()
                     }
@@ -620,12 +647,25 @@ object VideoExportService {
             val compositeBitmap = Bitmap.createBitmap(targetW, targetH, Bitmap.Config.ARGB_8888)
             val canvas = Canvas(compositeBitmap)
 
+            val maxEosTryAgainAttempts = 150
+            val maxDrainIterations = 2000
             val drainMuxer: (Boolean) -> Unit = { isEndOfStream ->
-                while (true) {
+                var tryAgainCount = 0
+                var loopIterations = 0
+                while (loopIterations < maxDrainIterations) {
+                    loopIterations++
                     val outIndex = encoder.dequeueOutputBuffer(bufferInfo, 10000L)
                     if (outIndex == MediaCodec.INFO_TRY_AGAIN_LATER) {
-                        if (!isEndOfStream) break else continue
+                        if (!isEndOfStream) {
+                            break
+                        }
+                        tryAgainCount++
+                        if (tryAgainCount >= maxEosTryAgainAttempts) {
+                            Log.w(TAG, "drainMuxer(true) đạt giới hạn $maxEosTryAgainAttempts lần thử, thoát vòng lặp tránh treo vô hạn.")
+                            break
+                        }
                     } else if (outIndex == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED) {
+                        tryAgainCount = 0
                         if (!isMuxerStarted) {
                             val newFormat = encoder.outputFormat
                             muxerVideoTrack = muxer.addTrack(newFormat)
@@ -637,6 +677,9 @@ object VideoExportService {
                                     }
                                     Log.d(TAG, "Added audio track to muxer successfully (mime: ${audioFormat.getString(MediaFormat.KEY_MIME)})")
                                 } catch (e: Exception) {
+                                    if (hasRequiredMasterAudio) {
+                                        throw IllegalStateException("Không thể ghép rãnh âm thanh lồng tiếng vào MP4: ${e.localizedMessage ?: e.message}", e)
+                                    }
                                     Log.w(TAG, "Cannot add audio track to muxer: ${e.message}")
                                     muxerAudioTrack = -1
                                 }
@@ -645,18 +688,13 @@ object VideoExportService {
                             isMuxerStarted = true
                         }
                     } else if (outIndex >= 0) {
+                        tryAgainCount = 0
                         val encodedBuffer = encoder.getOutputBuffer(outIndex)
                         if (encodedBuffer != null && bufferInfo.size > 0 && isMuxerStarted) {
-                            // MediaMuxer gets codec config from addTrack(encoder.outputFormat).
-                            // Writing BUFFER_FLAG_CODEC_CONFIG produces "E/MPEG4Writer: Already have codec specific data".
                             if ((bufferInfo.flags and MediaCodec.BUFFER_FLAG_CODEC_CONFIG) == 0) {
                                 encodedBuffer.position(bufferInfo.offset)
                                 encodedBuffer.limit(bufferInfo.offset + bufferInfo.size)
-                                try {
-                                    muxer.writeSampleData(muxerVideoTrack, encodedBuffer, bufferInfo)
-                                } catch (e: Exception) {
-                                    Log.w(TAG, "Video sample write warning: ${e.message}")
-                                }
+                                muxer.writeSampleData(muxerVideoTrack, encodedBuffer, bufferInfo)
                             }
                         }
                         encoder.releaseOutputBuffer(outIndex, false)
@@ -664,6 +702,9 @@ object VideoExportService {
                             break
                         }
                     }
+                }
+                if (loopIterations >= maxDrainIterations) {
+                    Log.w(TAG, "drainMuxer($isEndOfStream) đạt giới hạn $maxDrainIterations vòng lặp.")
                 }
             }
 
@@ -748,20 +789,53 @@ object VideoExportService {
                 try { extractor.unselectTrack(audioTrackInExtractor) } catch (_: Exception) {}
             }
 
-            if (isMuxerStarted) {
-                muxer.stop()
+            if (!isMuxerStarted) {
+                compositeBitmap.recycle()
+                throw IllegalStateException("MediaMuxer chưa được khởi động khi xuất video.")
             }
+            muxer.stop()
             compositeBitmap.recycle()
             Log.d(TAG, "Hardware burn-in rendering finished: ${outputFile.length()} bytes")
-            true
-        } catch (e: Exception) {
-            Log.e(TAG, "burnInSubtitlesWithMediaCodec failed: ${e.message}", e)
-            false
+            outputFile.exists() && outputFile.length() > 1000
+        } catch (t: Throwable) {
+            Log.e(TAG, "burnInSubtitlesWithMediaCodec failed: ${t.message}", t)
+            throw t
         } finally {
             try { retriever.release() } catch (_: Exception) {}
             try { encoder?.stop(); encoder?.release() } catch (_: Exception) {}
             try { muxer?.release() } catch (_: Exception) {}
             try { extractor?.release() } catch (_: Exception) {}
+        }
+    }
+
+    /**
+     * Burn-in helper used by FFmpegKit when executing -vf subtitles=...
+     */
+    fun burnInSubtitlesForFFmpegKit(
+        inputVideo: File,
+        segments: List<SubtitleSegment>,
+        outputFile: File
+    ): Pair<Boolean, String?> {
+        return try {
+            val defaultProject = VideoProject(
+                id = "ffmpegkit_burn",
+                title = inputVideo.nameWithoutExtension,
+                videoUri = inputVideo.absolutePath,
+                durationMs = 0L
+            )
+            val ok = burnInSubtitlesWithMediaCodec(
+                sourceVideoFile = inputVideo,
+                masterAudioAacFile = null,
+                outputFile = outputFile,
+                project = defaultProject,
+                segments = segments,
+                options = FFmpegOptions(),
+                onProgress = { _, _, _ -> }
+            )
+            ok to if (ok) null else "Không thể nhúng phụ đề vào video."
+        } catch (t: Throwable) {
+            if (outputFile.exists()) outputFile.delete()
+            false to (t.localizedMessage ?: t.message ?: "Lỗi nhúng phụ đề MediaCodec")
         }
     }
 
@@ -796,22 +870,23 @@ object VideoExportService {
             Log.d(TAG, "Source video has no audio track, initialized silent background")
         }
 
-        // 2. Phân tích vùng phát âm thoại để áp dụng Audio Ducking
+        // 2. Phân tích vùng phát âm thoại để áp dụng Audio Ducking (Hỗ trợ cả WAV lẫn MP3/M4A/AAC từ Edge-TTS)
         val duckingGain = FloatArray(totalSamples) { 1.0f }
         val loadedTtsSegments = mutableListOf<Pair<SubtitleSegment, ShortArray>>()
 
-        for ((seg, wavFile) in ttsSegments) {
-            val segPcm = readWavFileToPcm(wavFile, sampleRate, channels)
-            if (segPcm != null && segPcm.isNotEmpty()) {
-                loadedTtsSegments.add(seg to segPcm)
-                val startSample = ((seg.startTimeMs.toFloat() / 1000f) * sampleRate * channels).toInt().coerceIn(0, totalSamples)
-                val speechSamples = segPcm.size
-                val endSample = minOf(startSample + speechSamples, totalSamples)
+        for ((seg, audioFile) in ttsSegments) {
+            val segPcm = readAnyAudioToPcm(audioFile, sampleRate, channels)
+            if (segPcm == null || segPcm.isEmpty()) {
+                throw IllegalStateException("Không thể giải mã tệp giọng đọc '${audioFile.name}' (định dạng không hợp lệ hoặc tệp hỏng).")
+            }
+            loadedTtsSegments.add(seg to segPcm)
+            val startSample = ((seg.startTimeMs.toFloat() / 1000f) * sampleRate * channels).toInt().coerceIn(0, totalSamples)
+            val speechSamples = segPcm.size
+            val endSample = minOf(startSample + speechSamples, totalSamples)
 
-                val duckVolume = dubbingConfig.originalAudioVolume.coerceIn(0f, 1f)
-                for (i in startSample until endSample) {
-                    duckingGain[i] = duckVolume
-                }
+            val duckVolume = dubbingConfig.originalAudioVolume.coerceIn(0f, 1f)
+            for (i in startSample until endSample) {
+                duckingGain[i] = duckVolume
             }
         }
 
@@ -838,13 +913,12 @@ object VideoExportService {
         val outputAacFile = File(cacheAudioDir, "master_dub_${System.currentTimeMillis()}.m4a")
 
         val encodeSuccess = encodePcmToAacFile(masterPcm, outputAacFile, sampleRate, channels, 128000)
-        return if (encodeSuccess && outputAacFile.exists() && outputAacFile.length() > 0) {
-            Log.d(TAG, "Master AAC audio track ready: ${outputAacFile.absolutePath} (${outputAacFile.length()} bytes)")
-            outputAacFile
-        } else {
-            Log.w(TAG, "Could not encode master AAC audio file")
-            null
+        if (!encodeSuccess || !outputAacFile.exists() || outputAacFile.length() == 0L) {
+            if (outputAacFile.exists()) outputAacFile.delete()
+            throw IllegalStateException("Mã hóa rãnh âm thanh AAC thất bại.")
         }
+        Log.d(TAG, "Master AAC audio track ready: ${outputAacFile.absolutePath} (${outputAacFile.length()} bytes)")
+        return outputAacFile
     }
 
     /**
@@ -883,6 +957,8 @@ object VideoExportService {
             var inputFinished = false
             var sampleTimeUs = 0L
             val bytesPerSec = sampleRate * channels * 2
+            var eosTryAgainCount = 0
+            val maxAacEosRetries = 150
 
             while (true) {
                 if (!inputFinished) {
@@ -909,12 +985,14 @@ object VideoExportService {
 
                 val outIdx = encoder.dequeueOutputBuffer(bufferInfo, 10000L)
                 if (outIdx == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED) {
+                    eosTryAgainCount = 0
                     if (!isMuxerStarted) {
                         audioTrack = muxer.addTrack(encoder.outputFormat)
                         muxer.start()
                         isMuxerStarted = true
                     }
                 } else if (outIdx >= 0) {
+                    eosTryAgainCount = 0
                     val outBuf = encoder.getOutputBuffer(outIdx)
                     if (outBuf != null && bufferInfo.size > 0 && isMuxerStarted) {
                         if ((bufferInfo.flags and MediaCodec.BUFFER_FLAG_CODEC_CONFIG) == 0) {
@@ -932,7 +1010,10 @@ object VideoExportService {
                         break
                     }
                 } else if (outIdx == MediaCodec.INFO_TRY_AGAIN_LATER && inputFinished) {
-                    if ((bufferInfo.flags and MediaCodec.BUFFER_FLAG_END_OF_STREAM) != 0) break
+                    eosTryAgainCount++
+                    if ((bufferInfo.flags and MediaCodec.BUFFER_FLAG_END_OF_STREAM) != 0 || eosTryAgainCount >= maxAacEosRetries) {
+                        break
+                    }
                 }
             }
 
@@ -940,8 +1021,8 @@ object VideoExportService {
                 muxer.stop()
             }
             outputM4aFile.exists() && outputM4aFile.length() > 0
-        } catch (e: Exception) {
-            Log.e(TAG, "encodePcmToAacFile failed: ${e.message}", e)
+        } catch (t: Throwable) {
+            Log.e(TAG, "encodePcmToAacFile failed: ${t.message}", t)
             false
         } finally {
             try { encoder?.stop(); encoder?.release() } catch (_: Exception) {}
@@ -1040,6 +1121,38 @@ object VideoExportService {
         }
     }
 
+    fun isValidWavFile(file: File): Boolean {
+        if (!file.exists() || file.length() <= 44L) return false
+        return try {
+            FileInputStream(file).use { fis ->
+                val header = ByteArray(12)
+                if (fis.read(header) < 12) return false
+                header[0] == 'R'.code.toByte() && header[1] == 'I'.code.toByte() &&
+                        header[2] == 'F'.code.toByte() && header[3] == 'F'.code.toByte() &&
+                        header[8] == 'W'.code.toByte() && header[9] == 'A'.code.toByte() &&
+                        header[10] == 'V'.code.toByte() && header[11] == 'E'.code.toByte()
+            }
+        } catch (_: Exception) {
+            false
+        }
+    }
+
+    /**
+     * Reads any supported audio file (WAV PCM or compressed MP3/M4A/AAC) and returns normalized 16-bit PCM samples.
+     */
+    fun readAnyAudioToPcm(
+        audioFile: File,
+        targetSampleRate: Int = 44100,
+        targetChannels: Int = 2
+    ): ShortArray? {
+        if (!audioFile.exists() || audioFile.length() <= 44L) return null
+        return if (isValidWavFile(audioFile)) {
+            readWavFileToPcm(audioFile, targetSampleRate, targetChannels)
+        } else {
+            decodeAudioToPcm(audioFile, targetSampleRate, targetChannels)
+        }
+    }
+
     /**
      * Reads a WAV file and returns normalized 16-bit PCM samples
      */
@@ -1052,7 +1165,11 @@ object VideoExportService {
         return try {
             val bytes = wavFile.readBytes()
             if (bytes.size <= 44) return null
-            if (bytes[0] != 'R'.code.toByte() || bytes[1] != 'I'.code.toByte() || bytes[2] != 'F'.code.toByte() || bytes[3] != 'F'.code.toByte()) {
+            if (bytes[0] != 'R'.code.toByte() || bytes[1] != 'I'.code.toByte() ||
+                bytes[2] != 'F'.code.toByte() || bytes[3] != 'F'.code.toByte() ||
+                bytes[8] != 'W'.code.toByte() || bytes[9] != 'A'.code.toByte() ||
+                bytes[10] != 'V'.code.toByte() || bytes[11] != 'E'.code.toByte()
+            ) {
                 return null
             }
             val bb = ByteBuffer.wrap(bytes).order(ByteOrder.LITTLE_ENDIAN)
@@ -1147,92 +1264,6 @@ object VideoExportService {
     }
 
     /**
-     * Fallback mock sample generator if bundled assets are missing
-     */
-    private fun createFallbackSampleVideo(outputFile: File, durationMs: Long = 10000L) {
-        try {
-            outputFile.parentFile?.mkdirs()
-            val width = 544
-            val height = 960
-            val fps = 24
-            val totalFrames = ((durationMs / 1000f) * fps).toInt().coerceIn(24, 720)
-
-            val encoder = MediaCodec.createEncoderByType(MediaFormat.MIMETYPE_VIDEO_AVC)
-            val format = MediaFormat.createVideoFormat(MediaFormat.MIMETYPE_VIDEO_AVC, width, height).apply {
-                setInteger(MediaFormat.KEY_COLOR_FORMAT, MediaCodecInfo.CodecCapabilities.COLOR_FormatYUV420SemiPlanar)
-                setInteger(MediaFormat.KEY_BIT_RATE, 2000000)
-                setInteger(MediaFormat.KEY_FRAME_RATE, fps)
-                setInteger(MediaFormat.KEY_I_FRAME_INTERVAL, 1)
-            }
-            encoder.configure(format, null, null, MediaCodec.CONFIGURE_FLAG_ENCODE)
-            encoder.start()
-
-            val muxer = MediaMuxer(outputFile.absolutePath, MediaMuxer.OutputFormat.MUXER_OUTPUT_MPEG_4)
-            var videoTrack = -1
-            var isMuxerStarted = false
-            val bufferInfo = MediaCodec.BufferInfo()
-
-            val yuv = ByteArray(width * height * 3 / 2) { 128.toByte() }
-            for (i in 0 until width * height) yuv[i] = 40.toByte()
-
-            for (frame in 0 until totalFrames) {
-                val pts = frame * 1_000_000L / fps
-                val inIdx = encoder.dequeueInputBuffer(10000L)
-                if (inIdx >= 0) {
-                    val inBuf = encoder.getInputBuffer(inIdx)
-                    inBuf?.clear()
-                    inBuf?.put(yuv)
-                    encoder.queueInputBuffer(inIdx, 0, yuv.size, pts, 0)
-                }
-
-                while (true) {
-                    val outIdx = encoder.dequeueOutputBuffer(bufferInfo, 10000L)
-                    if (outIdx == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED) {
-                        if (!isMuxerStarted) {
-                            videoTrack = muxer.addTrack(encoder.outputFormat)
-                            muxer.start()
-                            isMuxerStarted = true
-                        }
-                    } else if (outIdx >= 0) {
-                        val outBuf = encoder.getOutputBuffer(outIdx)
-                        if (outBuf != null && bufferInfo.size > 0 && isMuxerStarted) {
-                            muxer.writeSampleData(videoTrack, outBuf, bufferInfo)
-                        }
-                        encoder.releaseOutputBuffer(outIdx, false)
-                    } else {
-                        break
-                    }
-                }
-            }
-
-            val inIdx = encoder.dequeueInputBuffer(10000L)
-            if (inIdx >= 0) {
-                encoder.queueInputBuffer(inIdx, 0, 0, durationMs * 1000L, MediaCodec.BUFFER_FLAG_END_OF_STREAM)
-            }
-            while (true) {
-                val outIdx = encoder.dequeueOutputBuffer(bufferInfo, 10000L)
-                if (outIdx >= 0) {
-                    val outBuf = encoder.getOutputBuffer(outIdx)
-                    if (outBuf != null && bufferInfo.size > 0 && isMuxerStarted) {
-                        muxer.writeSampleData(videoTrack, outBuf, bufferInfo)
-                    }
-                    encoder.releaseOutputBuffer(outIdx, false)
-                    if ((bufferInfo.flags and MediaCodec.BUFFER_FLAG_END_OF_STREAM) != 0) break
-                } else if (outIdx == MediaCodec.INFO_TRY_AGAIN_LATER) {
-                    break
-                }
-            }
-
-            if (isMuxerStarted) muxer.stop()
-            muxer.release()
-            encoder.stop()
-            encoder.release()
-        } catch (e: Exception) {
-            Log.w(TAG, "createFallbackSampleVideo failed: ${e.message}")
-        }
-    }
-
-    /**
      * Module 2: Creates standalone dubbed audio file (.wav) from SRT segments
      * and saves to Downloads/XThoang_AI
      */
@@ -1257,46 +1288,52 @@ object VideoExportService {
     }
 
     /**
-     * Concatenates individual segment audio WAVs into a single synchronized full-length WAV
+     * Concatenates individual segment audio files (WAV or MP3/M4A) into a single synchronized full-length WAV
      */
     fun concatenateWavSegments(
         totalDurationMs: Long,
         audioSegments: List<Pair<SubtitleSegment, File>>,
         outputFile: File
     ) {
+        if (audioSegments.isEmpty()) {
+            throw IllegalStateException("Không có tệp âm thanh đoạn thoại nào để ghép nối.")
+        }
+
         val sampleRate = 24000
         val channels = 1
         val bytesPerSample = 2 // 16-bit PCM
-        val bytesPerSecond = sampleRate * channels * bytesPerSample
+        val samplesPerSecond = sampleRate * channels
 
         val totalDurationSec = (totalDurationMs.toFloat() / 1000f).coerceAtLeast(3f)
-        val totalAudioBytes = (totalDurationSec * bytesPerSecond).toInt()
-        val masterBuffer = ByteArray(totalAudioBytes)
+        val totalSamples = (totalDurationSec * samplesPerSecond).toInt()
+        val masterPcm = ShortArray(totalSamples)
 
         for ((segment, file) in audioSegments) {
-            if (!file.exists() || file.length() < 44) continue
-            try {
-                val fileBytes = file.readBytes()
-                val pcmLength = fileBytes.size - 44
-                if (pcmLength <= 0) continue
-
-                val startOffset = ((segment.startTimeMs.toFloat() / 1000f) * bytesPerSecond).toInt()
-                    .coerceIn(0, totalAudioBytes - pcmLength)
-                System.arraycopy(
-                    fileBytes,
-                    44,
-                    masterBuffer,
-                    startOffset,
-                    pcmLength.coerceAtMost(totalAudioBytes - startOffset)
-                )
-            } catch (e: Exception) {
-                Log.w(TAG, "Error copying WAV segment: ${e.message}")
+            val segPcm = readAnyAudioToPcm(file, sampleRate, channels)
+            if (segPcm == null || segPcm.isEmpty()) {
+                throw IllegalStateException("Không thể giải mã tệp âm thanh '${file.name}' để ghép WAV.")
             }
+
+            val startSample = ((segment.startTimeMs.toFloat() / 1000f) * samplesPerSecond).toInt()
+                .coerceIn(0, (totalSamples - 1).coerceAtLeast(0))
+            for (j in segPcm.indices) {
+                val targetIdx = startSample + j
+                if (targetIdx >= totalSamples) break
+                val mixed = (masterPcm[targetIdx].toInt() + segPcm[j].toInt()).coerceIn(-32768, 32767)
+                masterPcm[targetIdx] = mixed.toShort()
+            }
+        }
+
+        val totalAudioBytes = totalSamples * bytesPerSample
+        val byteBuf = ByteBuffer.allocate(totalAudioBytes).order(ByteOrder.LITTLE_ENDIAN)
+        for (sample in masterPcm) {
+            byteBuf.putShort(sample)
         }
 
         FileOutputStream(outputFile).use { fos ->
             writeWavHeader(fos, totalAudioBytes, sampleRate, channels, 16)
-            fos.write(masterBuffer)
+            fos.write(byteBuf.array())
+            fos.flush()
         }
         Log.d(TAG, "Master WAV exported: ${outputFile.absolutePath} (${outputFile.length()} bytes)")
     }
