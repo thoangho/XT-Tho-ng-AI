@@ -5,6 +5,7 @@ import android.media.MediaMetadataRetriever
 import android.util.Log
 import android.util.LruCache
 import com.example.data.model.SubtitleRoi
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
@@ -65,13 +66,15 @@ object VideoFrameExtractor {
                 memoryCache.put(cacheKey, bitmap)
             }
             bitmap
-        } catch (e: Exception) {
-            Log.w(TAG, "Failed to extract frame at $timeMs ms from $videoPath: ${e.message}")
+        } catch (e: CancellationException) {
+            throw e
+        } catch (t: Throwable) {
+            Log.w(TAG, "Failed to extract frame at $timeMs ms from $videoPath: ${t.message}")
             null
         } finally {
             try {
                 retriever?.release()
-            } catch (_: Exception) {}
+            } catch (_: Throwable) {}
         }
     }
 
@@ -158,7 +161,7 @@ object VideoFrameExtractor {
         } finally {
             try {
                 retriever?.release()
-            } catch (_: Exception) {}
+            } catch (_: Throwable) {}
         }
     }
 

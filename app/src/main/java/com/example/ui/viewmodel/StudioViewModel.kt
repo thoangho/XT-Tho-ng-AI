@@ -2651,6 +2651,7 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
                     )
                 }
                 showNotice("Đã hủy tiến trình xuất video theo yêu cầu.")
+                throw e
             } catch (t: Throwable) {
                 val detail = Stage5ExportHelper.formatStage5VietnameseError(t)
                 _uiState.update {
@@ -2710,8 +2711,10 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
                     lastExportedTxt = null
                 )
             }
-        } catch (e: Exception) {
-            Log.e("StudioViewModel", "Cleanup error: ${e.message}")
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            throw e
+        } catch (t: Throwable) {
+            Log.e("StudioViewModel", "Cleanup error: ${t.message}")
         }
     }
 
@@ -2727,8 +2730,10 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
                 val file = VideoExportService.exportSrtFile(getApplication(), project, segments)
                 _uiState.update { it.copy(lastExportedSrt = file) }
                 showNotice("Đã lưu file phụ đề: ${file.name}")
-            } catch (e: Exception) {
-                val errMsg = e.localizedMessage ?: e.message ?: "Không thể xuất file SRT"
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
+            } catch (t: Throwable) {
+                val errMsg = t.localizedMessage ?: t.message ?: "Không thể xuất file SRT"
                 _uiState.update {
                     it.copy(errorAlertTitle = "Lỗi xuất phụ đề", errorAlertMessage = errMsg)
                 }
@@ -2745,8 +2750,10 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
                 val file = VideoExportService.exportTranscriptFile(getApplication(), project, segments)
                 _uiState.update { it.copy(lastExportedTxt = file) }
                 showNotice("Đã lưu bản kịch bản thoại: ${file.name}")
-            } catch (e: Exception) {
-                val errMsg = e.localizedMessage ?: e.message ?: "Không thể xuất kịch bản TXT"
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
+            } catch (t: Throwable) {
+                val errMsg = t.localizedMessage ?: t.message ?: "Không thể xuất kịch bản TXT"
                 _uiState.update {
                     it.copy(errorAlertTitle = "Lỗi xuất kịch bản", errorAlertMessage = errMsg)
                 }

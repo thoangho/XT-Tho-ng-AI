@@ -535,7 +535,7 @@ object VideoExportService {
                 if (masterAacFile != null && masterAacFile.exists()) {
                     masterAacFile.delete()
                 }
-            } catch (_: Exception) {}
+            } catch (_: Throwable) {}
         }
 
         // Không che giấu lỗi bằng copy container gốc nếu render thất bại
@@ -550,8 +550,10 @@ object VideoExportService {
         try {
             exportSrtFile(context, project, segments)
             exportTranscriptFile(context, project, segments)
-        } catch (e: Exception) {
-            Log.w(TAG, "Subtitle companion export warning: ${e.message}")
+        } catch (e: CancellationException) {
+            throw e
+        } catch (t: Throwable) {
+            Log.w(TAG, "Subtitle companion export warning: ${t.message}")
         }
 
         // Save to public Downloads and Gallery
@@ -569,10 +571,12 @@ object VideoExportService {
         return try {
             retriever.setDataSource(sourceVideoFile.absolutePath)
             retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)?.toLongOrNull()
-        } catch (_: Exception) {
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Throwable) {
             null
         } finally {
-            try { retriever.release() } catch (_: Exception) {}
+            try { retriever.release() } catch (_: Throwable) {}
         }
     }
 
@@ -583,14 +587,18 @@ object VideoExportService {
             if (!info.supportedTypes.any { it.equals(MediaFormat.MIMETYPE_VIDEO_AVC, ignoreCase = true) }) continue
             val caps = try {
                 info.getCapabilitiesForType(MediaFormat.MIMETYPE_VIDEO_AVC)
-            } catch (_: Exception) {
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Throwable) {
                 continue
             }
             val videoCaps = caps.videoCapabilities ?: continue
             if (videoCaps.isSizeSupported(width, height)) {
                 return try {
                     MediaCodec.createByCodecName(info.name)
-                } catch (_: Exception) {
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (_: Throwable) {
                     continue
                 }
             }
@@ -665,11 +673,13 @@ object VideoExportService {
                         break
                     }
                 }
-            } catch (e: Exception) {
+            } catch (e: CancellationException) {
+                throw e
+            } catch (t: Throwable) {
                 if (hasRequiredMasterAudio) {
-                    throw IllegalStateException("Không thể đọc rãnh âm thanh lồng tiếng đã trộn: ${e.localizedMessage ?: e.message}", e)
+                    throw IllegalStateException("Không thể đọc rãnh âm thanh lồng tiếng đã trộn: ${t.localizedMessage ?: t.message}", t)
                 }
-                Log.w(TAG, "Audio source extraction setup failed: ${e.message}")
+                Log.w(TAG, "Audio source extraction setup failed: ${t.message}")
             }
 
             if (hasRequiredMasterAudio && (audioTrackInExtractor == -1 || audioFormat == null)) {
@@ -761,11 +771,13 @@ object VideoExportService {
                                         extractor.selectTrack(audioTrackInExtractor)
                                     }
                                     Log.d(TAG, "Added audio track to muxer successfully (mime: ${audioFormat.getString(MediaFormat.KEY_MIME)})")
-                                } catch (e: Exception) {
+                                } catch (e: CancellationException) {
+                                    throw e
+                                } catch (t: Throwable) {
                                     if (hasRequiredMasterAudio) {
-                                        throw IllegalStateException("Không thể ghép rãnh âm thanh lồng tiếng vào MP4: ${e.localizedMessage ?: e.message}", e)
+                                        throw IllegalStateException("Không thể ghép rãnh âm thanh lồng tiếng vào MP4: ${t.localizedMessage ?: t.message}", t)
                                     }
-                                    Log.w(TAG, "Cannot add audio track to muxer: ${e.message}")
+                                    Log.w(TAG, "Cannot add audio track to muxer: ${t.message}")
                                     muxerAudioTrack = -1
                                 }
                             }
@@ -819,7 +831,9 @@ object VideoExportService {
                     } else {
                         retriever.getFrameAtTime(timeUs, MediaMetadataRetriever.OPTION_CLOSEST)
                     }
-                } catch (_: Exception) {
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (_: Throwable) {
                     null
                 }
 
@@ -887,7 +901,7 @@ object VideoExportService {
             // Flush any remaining audio samples up to end
             interleaveAudio(Long.MAX_VALUE)
             if (audioTrackInExtractor != -1) {
-                try { extractor.unselectTrack(audioTrackInExtractor) } catch (_: Exception) {}
+                try { extractor.unselectTrack(audioTrackInExtractor) } catch (_: Throwable) {}
             }
 
             if (!isMuxerStarted) {
@@ -902,10 +916,10 @@ object VideoExportService {
             Log.e(TAG, "burnInSubtitlesWithMediaCodec failed: ${t.message}", t)
             throw t
         } finally {
-            try { retriever.release() } catch (_: Exception) {}
-            try { encoder?.stop(); encoder?.release() } catch (_: Exception) {}
-            try { muxer?.release() } catch (_: Exception) {}
-            try { extractor?.release() } catch (_: Exception) {}
+            try { retriever.release() } catch (_: Throwable) {}
+            try { encoder?.stop(); encoder?.release() } catch (_: Throwable) {}
+            try { muxer?.release() } catch (_: Throwable) {}
+            try { extractor?.release() } catch (_: Throwable) {}
         }
     }
 
@@ -934,6 +948,9 @@ object VideoExportService {
                 onProgress = { _, _, _ -> }
             )
             ok to if (ok) null else "Không thể nhúng phụ đề vào video."
+        } catch (e: CancellationException) {
+            if (outputFile.exists()) outputFile.delete()
+            throw e
         } catch (t: Throwable) {
             if (outputFile.exists()) outputFile.delete()
             false to (t.localizedMessage ?: t.message ?: "Lỗi nhúng phụ đề MediaCodec")
@@ -1163,8 +1180,10 @@ object VideoExportService {
                             outBuf.limit(bufferInfo.offset + bufferInfo.size)
                             try {
                                 muxer.writeSampleData(audioTrack, outBuf, bufferInfo)
-                            } catch (e: Exception) {
-                                Log.w(TAG, "Audio encode sample write warning: ${e.message}")
+                            } catch (e: CancellationException) {
+                                throw e
+                            } catch (t: Throwable) {
+                                Log.w(TAG, "Audio encode sample write warning: ${t.message}")
                             }
                         }
                     }
@@ -1184,12 +1203,14 @@ object VideoExportService {
                 muxer.stop()
             }
             outputM4aFile.exists() && outputM4aFile.length() > 0
+        } catch (e: CancellationException) {
+            throw e
         } catch (t: Throwable) {
             Log.e(TAG, "encodePcmToAacFile failed: ${t.message}", t)
             false
         } finally {
-            try { encoder?.stop(); encoder?.release() } catch (_: Exception) {}
-            try { muxer?.release() } catch (_: Exception) {}
+            try { encoder?.stop(); encoder?.release() } catch (_: Throwable) {}
+            try { muxer?.release() } catch (_: Throwable) {}
         }
     }
 
@@ -1275,12 +1296,14 @@ object VideoExportService {
             if (pcmList.isEmpty()) return null
             val rawShorts = ShortArray(pcmList.size) { pcmList[it] }
             return resamplePcm(rawShorts, srcSampleRate, srcChannels, targetSampleRate, targetChannels)
-        } catch (e: Exception) {
-            Log.w(TAG, "decodeAudioToPcm failed: ${e.message}")
+        } catch (e: CancellationException) {
+            throw e
+        } catch (t: Throwable) {
+            Log.w(TAG, "decodeAudioToPcm failed: ${t.message}")
             return null
         } finally {
-            try { decoder?.stop(); decoder?.release() } catch (_: Exception) {}
-            try { extractor?.release() } catch (_: Exception) {}
+            try { decoder?.stop(); decoder?.release() } catch (_: Throwable) {}
+            try { extractor?.release() } catch (_: Throwable) {}
         }
     }
 
@@ -1295,7 +1318,7 @@ object VideoExportService {
                         header[8] == 'W'.code.toByte() && header[9] == 'A'.code.toByte() &&
                         header[10] == 'V'.code.toByte() && header[11] == 'E'.code.toByte()
             }
-        } catch (_: Exception) {
+        } catch (_: Throwable) {
             false
         }
     }
@@ -1360,8 +1383,10 @@ object VideoExportService {
                 shorts[i] = bb.short
             }
             resamplePcm(shorts, sampleRate, channels, targetSampleRate, targetChannels)
-        } catch (e: Exception) {
-            Log.w(TAG, "readWavFileToPcm failed: ${e.message}")
+        } catch (e: CancellationException) {
+            throw e
+        } catch (t: Throwable) {
+            Log.w(TAG, "readWavFileToPcm failed: ${t.message}")
             null
         }
     }

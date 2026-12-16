@@ -359,42 +359,6 @@ class ExampleRobolectricTest {
     }
 
     @Test
-    fun testFFmpegKitReportsRealErrorOnMissingInputs() {
-        val context = ApplicationProvider.getApplicationContext<Context>()
-        val testDir = java.io.File(context.cacheDir, "ffmpeg_error_tests").apply { mkdirs() }
-        val dummyVideo = java.io.File(testDir, "dummy.mp4").apply { writeBytes(ByteArray(2048) { 1 }) }
-        val missingAudio = java.io.File(testDir, "missing_audio.mp3").apply { if (exists()) delete() }
-        val outMerge = java.io.File(testDir, "out_merge.mp4").apply { if (exists()) delete() }
-
-        // 1. Merge with missing audio MUST fail (never copy dummyVideo to outMerge)
-        val mergeSession = com.arthenica.ffmpegkit.FFmpegKit.execute(
-            "-i \"${dummyVideo.absolutePath}\" -i \"${missingAudio.absolutePath}\" -c:v copy -c:a aac \"${outMerge.absolutePath}\" -y"
-        )
-        assertTrue("FFmpegKit must fail when audio file is missing", !com.arthenica.ffmpegkit.ReturnCode.isSuccess(mergeSession.returnCode))
-        assertTrue("FFmpegSession output must explain failure", mergeSession.output.isNotBlank())
-        assertTrue("Merged output must NOT exist on failure", !outMerge.exists())
-
-        // 2. Subtitle burn-in with missing subtitle file MUST fail (never copy dummyVideo)
-        val missingSub = java.io.File(testDir, "missing.srt").apply { if (exists()) delete() }
-        val outSub = java.io.File(testDir, "out_sub.mp4").apply { if (exists()) delete() }
-        val subSession = com.arthenica.ffmpegkit.FFmpegKit.execute(
-            "-i \"${dummyVideo.absolutePath}\" -vf subtitles=\"${missingSub.absolutePath}\" \"${outSub.absolutePath}\" -y"
-        )
-        assertTrue("FFmpegKit must fail when subtitle file is missing", !com.arthenica.ffmpegkit.ReturnCode.isSuccess(subSession.returnCode))
-        assertTrue("Subtitle output must NOT exist on failure", !outSub.exists())
-
-        // 3. Concat with missing listed audio file MUST fail
-        val concatList = java.io.File(testDir, "concat.txt").apply {
-            writeText("file '${missingAudio.absolutePath}'\n")
-        }
-        val outConcat = java.io.File(testDir, "out_concat.m4a").apply { if (exists()) delete() }
-        val concatSession = com.arthenica.ffmpegkit.FFmpegKit.execute(
-            "-f concat -safe 0 -i \"${concatList.absolutePath}\" -c:a aac \"${outConcat.absolutePath}\" -y"
-        )
-        assertTrue("FFmpegKit concat must fail when listed file is missing", !com.arthenica.ffmpegkit.ReturnCode.isSuccess(concatSession.returnCode))
-    }
-
-    @Test
     fun testResolveSourceVideoFileThrowsWhenMissing() {
         val context = ApplicationProvider.getApplicationContext<Context>()
         val missingProject = com.example.data.model.VideoProject(

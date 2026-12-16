@@ -7,6 +7,7 @@ import android.media.MediaExtractor
 import android.media.MediaFormat
 import android.media.MediaMuxer
 import android.util.Log
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.io.File
@@ -141,10 +142,12 @@ object AudioExtractorHelper {
                         if (currentChunkSamples > 0) {
                             activeMuxer.stop()
                         }
-                    } catch (e: Exception) {
-                        Log.w(TAG, "Muxer stop warning on chunk $currentChunkIdx: ${e.message}")
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (t: Throwable) {
+                        Log.w(TAG, "Muxer stop warning on chunk $currentChunkIdx: ${t.message}")
                     } finally {
-                        try { activeMuxer.release() } catch (_: Exception) {}
+                        try { activeMuxer.release() } catch (_: Throwable) {}
                     }
                     if (activeFile != null && activeFile.exists() && activeFile.length() > 1024 && currentChunkSamples > 0) {
                         createdChunks.add(
@@ -203,11 +206,13 @@ object AudioExtractorHelper {
                     durationMs = audioDurationMs
                 )
             )
-        } catch (e: Exception) {
-            Log.e(TAG, "Lỗi chia đoạn âm thanh: ${e.message}", e)
-            Result.failure(IllegalStateException("Lỗi chia đoạn âm thanh: ${e.localizedMessage ?: e.message}", e))
+        } catch (e: CancellationException) {
+            throw e
+        } catch (t: Throwable) {
+            Log.e(TAG, "Lỗi chia đoạn âm thanh: ${t.message}", t)
+            Result.failure(IllegalStateException("Lỗi chia đoạn âm thanh: ${t.localizedMessage ?: t.message}", t))
         } finally {
-            try { extractor?.release() } catch (_: Exception) {}
+            try { extractor?.release() } catch (_: Throwable) {}
             if (!completed) {
                 createdChunks.forEach { it.file.delete() }
             }
@@ -324,12 +329,14 @@ object AudioExtractorHelper {
             } else {
                 Result.failure(IllegalStateException("Tệp âm thanh trích xuất bị rỗng hoặc không đọc được dữ liệu."))
             }
-        } catch (e: Exception) {
-            Log.e(TAG, "Lỗi khi trích xuất âm thanh từ video: ${e.message}", e)
-            Result.failure(IllegalStateException("Lỗi trích xuất âm thanh: ${e.localizedMessage ?: e.message}", e))
+        } catch (e: CancellationException) {
+            throw e
+        } catch (t: Throwable) {
+            Log.e(TAG, "Lỗi khi trích xuất âm thanh từ video: ${t.message}", t)
+            Result.failure(IllegalStateException("Lỗi trích xuất âm thanh: ${t.localizedMessage ?: t.message}", t))
         } finally {
-            try { extractor?.release() } catch (_: Exception) {}
-            try { muxer?.release() } catch (_: Exception) {}
+            try { extractor?.release() } catch (_: Throwable) {}
+            try { muxer?.release() } catch (_: Throwable) {}
             // Chặn đứng rò rỉ file rác: Xóa file tạm ngay lập tức nếu trích xuất thất bại
             if (!isSuccess && outputFile != null && outputFile.exists()) {
                 outputFile.delete()
