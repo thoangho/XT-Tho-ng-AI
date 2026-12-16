@@ -10,7 +10,7 @@ import com.example.data.model.VideoProject
 
 @Database(
     entities = [VideoProject::class, SubtitleSegment::class],
-    version = 1,
+    version = 4,
     exportSchema = false
 )
 @TypeConverters(Converters::class)

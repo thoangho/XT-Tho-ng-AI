@@ -38,6 +38,25 @@ data class SubtitleConfig(
 )
 
 
+data class SubtitleRoi(
+    val left: Float = 0.06f,
+    val top: Float = 0.68f,
+    val right: Float = 0.94f,
+    val bottom: Float = 0.89f
+) {
+    fun normalized(): SubtitleRoi {
+        val minSpan = 0.06f
+        val l = minOf(left, right).coerceIn(0f, 1f - minSpan)
+        val r = maxOf(left, right).coerceIn(l + minSpan, 1f)
+        val t = minOf(top, bottom).coerceIn(0f, 1f - minSpan)
+        val b = maxOf(top, bottom).coerceIn(t + minSpan, 1f)
+        return SubtitleRoi(l, t, r, b)
+    }
+
+    val widthPercent: Int get() = ((right - left) * 100f).toInt().coerceIn(1, 100)
+    val heightPercent: Int get() = ((bottom - top) * 100f).toInt().coerceIn(1, 100)
+}
+
 @Entity(tableName = "video_projects")
 data class VideoProject(
     @PrimaryKey
@@ -50,6 +69,10 @@ data class VideoProject(
     val subtitleConfig: SubtitleConfig = SubtitleConfig(),
     val dubbingConfig: DubbingConfig = DubbingConfig(),
     val translationEngine: TranslationEngine = TranslationEngine.MULTI_TIER_FAILSAFE,
+    val subtitleRoi: SubtitleRoi = SubtitleRoi(),
+    val glossaryJson: String = "[]",
+    val lockedVoiceJson: String = "",
+    val stage4ChunksJson: String = "[]",
     val isSample: Boolean = false,
     val createdAt: Long = System.currentTimeMillis(),
     val updatedAt: Long = System.currentTimeMillis()

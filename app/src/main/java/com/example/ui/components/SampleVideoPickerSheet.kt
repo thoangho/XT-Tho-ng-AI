@@ -78,12 +78,10 @@ fun SampleVideoPickerSheet(
     onSelectProject: (String) -> Unit,
     onPickCustomVideo: () -> Unit,
     onImportUrl: (String, String?) -> Unit,
-    onCreateManualProject: (String, Int, Boolean) -> Unit,
     onDeleteProject: (String) -> Unit,
     onDismiss: () -> Unit
 ) {
     var showUrlDialog by remember { mutableStateOf(false) }
-    var showManualDialog by remember { mutableStateOf(false) }
 
     Dialog(onDismissRequest = onDismiss) {
         Surface(
@@ -189,40 +187,20 @@ fun SampleVideoPickerSheet(
                         }
                     }
 
-                    // Tùy chọn Nhập link URL hoặc Tạo thủ công
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    // Tùy chọn Nhập link URL
+                    OutlinedButton(
+                        onClick = { showUrlDialog = true },
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("import_url_button"),
+                        shape = RoundedCornerShape(10.dp),
+                        colors = ButtonDefaults.outlinedButtonColors(contentColor = StudioPurpleLight),
+                        border = androidx.compose.foundation.BorderStroke(1.dp, StudioPurpleLight.copy(alpha = 0.6f)),
+                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp)
                     ) {
-                        OutlinedButton(
-                            onClick = { showUrlDialog = true },
-                            modifier = Modifier
-                                .weight(1f)
-                                .testTag("import_url_button"),
-                            shape = RoundedCornerShape(10.dp),
-                            colors = ButtonDefaults.outlinedButtonColors(contentColor = StudioPurpleLight),
-                            border = androidx.compose.foundation.BorderStroke(1.dp, StudioPurpleLight.copy(alpha = 0.6f)),
-                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 6.dp)
-                        ) {
-                            Icon(Icons.Default.Link, contentDescription = null, modifier = Modifier.size(16.dp))
-                            Spacer(modifier = Modifier.width(4.dp))
-                            Text("Nhập link URL", fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
-                        }
-
-                        OutlinedButton(
-                            onClick = { showManualDialog = true },
-                            modifier = Modifier
-                                .weight(1f)
-                                .testTag("create_manual_project_button"),
-                            shape = RoundedCornerShape(10.dp),
-                            colors = ButtonDefaults.outlinedButtonColors(contentColor = Color.White.copy(alpha = 0.85f)),
-                            border = androidx.compose.foundation.BorderStroke(1.dp, StudioBorder),
-                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 6.dp)
-                        ) {
-                            Icon(Icons.Default.Add, contentDescription = null, modifier = Modifier.size(16.dp))
-                            Spacer(modifier = Modifier.width(4.dp))
-                            Text("Tạo khung trống", fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
-                        }
+                        Icon(Icons.Default.Link, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text("Nhập link URL video", fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
                     }
 
                     // DANH SÁCH VIDEO ĐÃ NẠP CỦA NGƯỜI DÙNG (NẾU CÓ)
@@ -398,174 +376,6 @@ fun SampleVideoPickerSheet(
                             colors = ButtonDefaults.buttonColors(containerColor = StudioCyan)
                         ) {
                             Text("Tải Video", color = StudioBgDark, fontWeight = FontWeight.Bold)
-                        }
-                    }
-                }
-            }
-        }
-    }
-
-    // Modal: Tạo Project Thủ công
-    if (showManualDialog) {
-        var manualTitle by remember { mutableStateOf("Video Dự Án Mới") }
-        var manualDuration by remember { mutableStateOf("30") }
-        var isVertical by remember { mutableStateOf(true) }
-
-        Dialog(onDismissRequest = { showManualDialog = false }) {
-            Surface(
-                shape = RoundedCornerShape(16.dp),
-                color = StudioBgDark,
-                border = androidx.compose.foundation.BorderStroke(1.dp, StudioBorder),
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .wrapContentHeight()
-                    .padding(8.dp)
-                    .testTag("create_manual_project_dialog")
-            ) {
-                Column(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .wrapContentHeight()
-                        .padding(18.dp),
-                    verticalArrangement = Arrangement.spacedBy(14.dp)
-                ) {
-                    Text(
-                        text = "Tạo khung video thủ công",
-                        color = Color.White,
-                        fontSize = 16.sp,
-                        fontWeight = FontWeight.Bold
-                    )
-
-                    OutlinedTextField(
-                        value = manualTitle,
-                        onValueChange = { manualTitle = it },
-                        label = { Text("Tiêu đề video") },
-                        singleLine = true,
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .testTag("manual_project_title_input"),
-                        colors = OutlinedTextFieldDefaults.colors(
-                            focusedBorderColor = StudioCyan,
-                            unfocusedBorderColor = StudioBorder,
-                            focusedTextColor = Color.White,
-                            unfocusedTextColor = Color.White
-                        )
-                    )
-
-                    OutlinedTextField(
-                        value = manualDuration,
-                        onValueChange = { manualDuration = it.filter { ch -> ch.isDigit() } },
-                        label = { Text("Thời lượng (giây)") },
-                        singleLine = true,
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .testTag("manual_project_duration_input"),
-                        colors = OutlinedTextFieldDefaults.colors(
-                            focusedBorderColor = StudioCyan,
-                            unfocusedBorderColor = StudioBorder,
-                            focusedTextColor = Color.White,
-                            unfocusedTextColor = Color.White
-                        )
-                    )
-
-                    // NHÓM CHỌN TỈ LỆ KHUNG HÌNH (CẤU TRÚC HÀNG DỌC / VERTICAL COLUMN)
-                    Text(
-                        text = "Tỉ lệ khung hình:",
-                        color = Color.White.copy(alpha = 0.85f),
-                        fontSize = 12.sp,
-                        fontWeight = FontWeight.SemiBold
-                    )
-
-                    Column(
-                        modifier = Modifier.fillMaxWidth(),
-                        verticalArrangement = Arrangement.spacedBy(4.dp)
-                    ) {
-                        // Tùy chọn 1: Dọc 9:16 (TikTok/Shorts)
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .clip(RoundedCornerShape(8.dp))
-                                .clickable { isVertical = true }
-                                .padding(vertical = 4.dp, horizontal = 2.dp)
-                                .testTag("ratio_option_vertical"),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(8.dp)
-                        ) {
-                            RadioButton(
-                                selected = isVertical,
-                                onClick = { isVertical = true },
-                                colors = RadioButtonDefaults.colors(
-                                    selectedColor = StudioCyan,
-                                    unselectedColor = Color.White.copy(alpha = 0.6f)
-                                )
-                            )
-                            Text(
-                                text = "Dọc 9:16 (TikTok/Shorts)",
-                                color = if (isVertical) StudioCyan else Color.White,
-                                fontSize = 13.sp,
-                                fontWeight = if (isVertical) FontWeight.SemiBold else FontWeight.Normal
-                            )
-                        }
-
-                        // Tùy chọn 2: Ngang 16:9 (YouTube)
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .clip(RoundedCornerShape(8.dp))
-                                .clickable { isVertical = false }
-                                .padding(vertical = 4.dp, horizontal = 2.dp)
-                                .testTag("ratio_option_horizontal"),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(8.dp)
-                        ) {
-                            RadioButton(
-                                selected = !isVertical,
-                                onClick = { isVertical = false },
-                                colors = RadioButtonDefaults.colors(
-                                    selectedColor = StudioCyan,
-                                    unselectedColor = Color.White.copy(alpha = 0.6f)
-                                )
-                            )
-                            Text(
-                                text = "Ngang 16:9 (YouTube)",
-                                color = if (!isVertical) StudioCyan else Color.White,
-                                fontSize = 13.sp,
-                                fontWeight = if (!isVertical) FontWeight.SemiBold else FontWeight.Normal
-                            )
-                        }
-                    }
-
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(10.dp)
-                    ) {
-                        OutlinedButton(
-                            onClick = { showManualDialog = false },
-                            modifier = Modifier
-                                .weight(1f)
-                                .height(44.dp)
-                                .testTag("cancel_manual_project_button"),
-                            shape = RoundedCornerShape(10.dp),
-                            colors = ButtonDefaults.outlinedButtonColors(contentColor = Color.White),
-                            border = androidx.compose.foundation.BorderStroke(1.dp, StudioBorder)
-                        ) {
-                            Text("Hủy", color = Color.White, fontSize = 13.sp)
-                        }
-                        Button(
-                            onClick = {
-                                val dur = manualDuration.toIntOrNull() ?: 30
-                                onCreateManualProject(manualTitle.trim(), dur, isVertical)
-                                showManualDialog = false
-                                onDismiss()
-                            },
-                            modifier = Modifier
-                                .weight(1f)
-                                .height(44.dp)
-                                .testTag("confirm_manual_project_button"),
-                            shape = RoundedCornerShape(10.dp),
-                            colors = ButtonDefaults.buttonColors(containerColor = StudioCyan)
-                        ) {
-                            Text("Tạo", color = StudioBgDark, fontWeight = FontWeight.Bold, fontSize = 13.sp)
                         }
                     }
                 }

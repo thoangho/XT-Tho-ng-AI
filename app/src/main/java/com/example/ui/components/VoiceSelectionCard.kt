@@ -172,7 +172,7 @@ fun VoiceSelectionCard(
                                 modifier = Modifier.size(16.dp)
                             )
                             Text(
-                                text = "Chưa có phụ đề tiếng Việt được duyệt",
+                                text = "Cần kiểm tra & bấm Duyệt đủ bảng dịch trước khi tạo giọng",
                                 color = StudioAmber,
                                 fontSize = 11.sp,
                                 fontWeight = FontWeight.Medium
@@ -188,7 +188,7 @@ fun VoiceSelectionCard(
                             contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
                             modifier = Modifier.height(26.dp)
                         ) {
-                            Text("Duyệt phụ đề", fontSize = 10.sp, fontWeight = FontWeight.Bold)
+                            Text("Duyệt dịch", fontSize = 10.sp, fontWeight = FontWeight.Bold)
                         }
                     }
                 }
@@ -254,7 +254,7 @@ fun VoiceSelectionCard(
                             onStartDubbing()
                         }
                     },
-                    enabled = approvedSegmentsCount > 0,
+                    enabled = isDubbingActive || (isSubtitlesConfirmed && approvedSegmentsCount > 0),
                     shape = RoundedCornerShape(10.dp),
                     colors = ButtonDefaults.buttonColors(
                         containerColor = if (isDubbingActive) StudioRed else StudioGreen,

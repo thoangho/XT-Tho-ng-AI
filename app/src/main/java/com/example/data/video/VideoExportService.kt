@@ -11,6 +11,7 @@ import android.graphics.RectF
 import android.graphics.Typeface
 import android.media.MediaCodec
 import android.media.MediaCodecInfo
+import android.media.MediaCodecList
 import android.media.MediaExtractor
 import android.media.MediaFormat
 import android.media.MediaMetadataRetriever
@@ -23,14 +24,21 @@ import android.provider.MediaStore
 import android.util.Log
 import androidx.core.content.FileProvider
 import com.aistudio.dubstudio.vmqxrt.model.DubbingConfig
+import com.aistudio.dubstudio.vmqxrt.model.SubtitleSegment
+import com.aistudio.dubstudio.vmqxrt.tts.LockedVoiceSpec
+import com.aistudio.dubstudio.vmqxrt.tts.VoiceChunkStatus
+import com.aistudio.dubstudio.vmqxrt.tts.VoiceScriptChunk
+import com.aistudio.dubstudio.vmqxrt.video.Stage5AudioClipTrack
+import com.aistudio.dubstudio.vmqxrt.video.Stage5ExportHelper
+import com.aistudio.dubstudio.vmqxrt.video.Stage5ExportLayout
 import com.example.data.model.MaskConfig
 import com.example.data.model.SubtitleConfig
-import com.aistudio.dubstudio.vmqxrt.model.SubtitleSegment
 import com.example.data.model.VideoProject
 import com.example.data.tts.VoiceDubbingService
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.withContext
 import java.io.File
 import java.io.FileInputStream
@@ -76,7 +84,7 @@ object VideoExportService {
     }
 
     /**
-     * Export SRT to a public readable file in Documents/XThoang_AI and Downloads/XThoang_AI
+     * Export SRT to a public readable file in Documents/Rexth and Downloads/Rexth
      */
     suspend fun exportSrtFile(
         context: Context,
@@ -86,9 +94,9 @@ object VideoExportService {
         val srtContent = generateSrtContent(segments)
         val timestamp = SimpleDateFormat("yyyyMMdd_HHmmss", Locale.getDefault()).format(Date())
         val cleanTitle = project.title.replace(Regex("[^a-zA-Z0-9_-]"), "_").take(30)
-        val fileName = "XThoangAI_${cleanTitle}_$timestamp.srt"
+        val fileName = "Rexth_${cleanTitle}_$timestamp.srt"
 
-        val exportDir = File(context.getExternalFilesDir(Environment.DIRECTORY_DOCUMENTS), "XThoang_AI")
+        val exportDir = File(context.getExternalFilesDir(Environment.DIRECTORY_DOCUMENTS), "Rexth")
         if (!exportDir.exists()) exportDir.mkdirs()
 
         val srtFile = File(exportDir, fileName)
@@ -111,7 +119,7 @@ object VideoExportService {
     ): File = withContext(Dispatchers.IO) {
         val sb = StringBuilder()
         sb.append("=========================================\n")
-        sb.append("XTHOÁNG AI - BẢN THOẠI & PHỤ ĐỀ SONG NGỮ\n")
+        sb.append("REXTH - BẢN THOẠI & PHỤ ĐỀ SONG NGỮ\n")
         sb.append("Dự án: ${project.title}\n")
         sb.append("Thời lượng: ${project.durationMs / 1000}s\n")
         sb.append("Giọng đọc lồng tiếng: ${project.dubbingConfig.voiceName}\n")
@@ -126,9 +134,9 @@ object VideoExportService {
 
         val timestamp = SimpleDateFormat("yyyyMMdd_HHmmss", Locale.getDefault()).format(Date())
         val cleanTitle = project.title.replace(Regex("[^a-zA-Z0-9_-]"), "_").take(30)
-        val fileName = "XThoangAI_${cleanTitle}_$timestamp.txt"
+        val fileName = "Rexth_${cleanTitle}_$timestamp.txt"
 
-        val exportDir = File(context.getExternalFilesDir(Environment.DIRECTORY_DOCUMENTS), "XThoang_AI")
+        val exportDir = File(context.getExternalFilesDir(Environment.DIRECTORY_DOCUMENTS), "Rexth")
         if (!exportDir.exists()) exportDir.mkdirs()
 
         val txtFile = File(exportDir, fileName)
@@ -161,7 +169,7 @@ object VideoExportService {
                 val contentValues = ContentValues().apply {
                     put(MediaStore.MediaColumns.DISPLAY_NAME, file.name)
                     put(MediaStore.MediaColumns.MIME_TYPE, mimeType)
-                    put(MediaStore.MediaColumns.RELATIVE_PATH, Environment.DIRECTORY_DOWNLOADS + "/XThoang_AI")
+                    put(MediaStore.MediaColumns.RELATIVE_PATH, Environment.DIRECTORY_DOWNLOADS + "/Rexth")
                     put(MediaStore.MediaColumns.IS_PENDING, 1)
                 }
                 val uri = resolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, contentValues)
@@ -174,14 +182,14 @@ object VideoExportService {
                     contentValues.clear()
                     contentValues.put(MediaStore.MediaColumns.IS_PENDING, 0)
                     resolver.update(uri, contentValues, null, null)
-                    Log.d(TAG, "File downloaded to Downloads/XThoang_AI: ${file.name}")
+                    Log.d(TAG, "File downloaded to Downloads/Rexth: ${file.name}")
                     return@withContext true
                 }
             }
 
             // Fallback for older Android or direct file copy
             val publicDownloads = Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS)
-            val dubDir = File(publicDownloads, "XThoang_AI")
+            val dubDir = File(publicDownloads, "Rexth")
             if (!dubDir.exists()) dubDir.mkdirs()
             val targetFile = File(dubDir, file.name)
             file.copyTo(targetFile, overwrite = true)
@@ -216,7 +224,7 @@ object VideoExportService {
                 val values = ContentValues().apply {
                     put(MediaStore.Video.Media.DISPLAY_NAME, videoFile.name)
                     put(MediaStore.Video.Media.MIME_TYPE, "video/mp4")
-                    put(MediaStore.Video.Media.RELATIVE_PATH, Environment.DIRECTORY_MOVIES + "/XThoang_AI")
+                    put(MediaStore.Video.Media.RELATIVE_PATH, Environment.DIRECTORY_MOVIES + "/Rexth")
                     put(MediaStore.Video.Media.IS_PENDING, 1)
                 }
                 val uri = resolver.insert(MediaStore.Video.Media.EXTERNAL_CONTENT_URI, values)
@@ -236,7 +244,7 @@ object VideoExportService {
 
             // Fallback for older Android
             val moviesDir = Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_MOVIES)
-            val targetFolder = File(moviesDir, "XThoang_AI")
+            val targetFolder = File(moviesDir, "Rexth")
             if (!targetFolder.exists()) targetFolder.mkdirs()
             val targetFile = File(targetFolder, videoFile.name)
             videoFile.copyTo(targetFile, overwrite = true)
@@ -380,23 +388,22 @@ object VideoExportService {
         segments = segments,
         options = options,
         voiceDubbingService = null,
+        voiceChunks = emptyList(),
+        lockedVoiceSpec = LockedVoiceSpec(),
         onProgress = onProgress
     )
 
-    /**
-     * Executes complete video rendering with hardcoded subtitle burn-in, mask overlay,
-     * intelligent audio mixing (TTS Vietnamese voice + Ducked background music),
-     * and hardware encoding to H.264/AAC MP4.
-     */
     suspend fun renderVideoWithFFmpeg(
         context: Context,
         project: VideoProject,
         segments: List<SubtitleSegment>,
         options: FFmpegOptions = FFmpegOptions(),
         voiceDubbingService: VoiceDubbingService? = null,
+        voiceChunks: List<VoiceScriptChunk> = emptyList(),
+        lockedVoiceSpec: LockedVoiceSpec = LockedVoiceSpec(),
         onProgress: (step: Int, percentage: Float, message: String) -> Unit
     ): File = withContext(Dispatchers.IO) {
-        onProgress(1, 0.05f, "Chuẩn bị tệp video nguồn và phân tích luồng...")
+        onProgress(1, 0.05f, "Chuẩn bị video nguồn và kiểm tra các đoạn giọng đọc...")
         val sourceVideoFile = resolveSourceVideoFile(context, project)
         if (!sourceVideoFile.exists() || sourceVideoFile.length() < 100) {
             throw IllegalStateException("Không tìm thấy tệp video nguồn hợp lệ để xuất: ${sourceVideoFile.absolutePath}")
@@ -404,15 +411,49 @@ object VideoExportService {
 
         val timestamp = SimpleDateFormat("yyyyMMdd_HHmmss", Locale.getDefault()).format(Date())
         val cleanTitle = project.title.replace(Regex("[^a-zA-Z0-9_-]"), "_").take(30)
-        val outputFileName = "XThoangAI_${cleanTitle}_$timestamp.mp4"
+        val outputFileName = "Rexth_${cleanTitle}_$timestamp.mp4"
 
-        val moviesDir = File(context.getExternalFilesDir(Environment.DIRECTORY_MOVIES), "XThoang_AI")
+        val moviesDir = File(context.getExternalFilesDir(Environment.DIRECTORY_MOVIES), "Rexth")
         if (!moviesDir.exists()) moviesDir.mkdirs()
         val outputFile = File(moviesDir, outputFileName)
 
-        // STEP 1: Sinh file âm thanh lồng tiếng TTS tiếng Việt cho toàn bộ các đoạn phụ đề
-        val dubbedAudioFiles = mutableListOf<Pair<SubtitleSegment, File>>()
-        if (voiceDubbingService != null) {
+        // Probe actual source duration so master audio matches full video from start to finish
+        val probedDurationMs = probeVideoDurationMs(sourceVideoFile) ?: project.durationMs
+        val effectiveDurationMs = maxOf(project.durationMs, probedDurationMs).coerceAtLeast(3000L)
+
+        // STEP 1: Gom danh sách âm thanh giọng đọc (Ưu tiên tuyệt đối các đoạn ElevenLabs đã khóa ở Bước 4)
+        val clipTracks = mutableListOf<Stage5AudioClipTrack>()
+        if (voiceChunks.isNotEmpty()) {
+            if (!lockedVoiceSpec.isLocked || lockedVoiceSpec.voiceId.isBlank()) {
+                throw IllegalStateException("Giọng ElevenLabs ở Bước 4 chưa được KHÓA. Hãy khóa 1 giọng cố định trước khi xuất MP4.")
+            }
+            val invalidChunks = mutableListOf<String>()
+            voiceChunks.sortedBy { it.chunkIndex }.forEach { chunk ->
+                val f = chunk.audioFilePath?.let { File(it) }
+                if (chunk.status != VoiceChunkStatus.READY ||
+                    chunk.lockedVoiceId != lockedVoiceSpec.voiceId ||
+                    f == null || !f.exists() || f.length() <= 1024L
+                ) {
+                    invalidChunks.add("Đoạn #${chunk.chunkIndex}")
+                } else {
+                    clipTracks.add(
+                        Stage5AudioClipTrack(
+                            indexNumber = chunk.chunkIndex,
+                            startTimeMs = chunk.startTimeMs,
+                            endTimeMs = chunk.endTimeMs,
+                            label = "Đoạn #${chunk.chunkIndex}",
+                            audioFile = f
+                        )
+                    )
+                }
+            }
+            if (invalidChunks.isNotEmpty()) {
+                throw IllegalStateException(
+                    "Chưa đủ âm thanh hợp lệ từ Bước 4 (${invalidChunks.joinToString(", ")}). Hãy quay lại Bước 4 để tạo lại đoạn thiếu/lỗi."
+                )
+            }
+            onProgress(1, 0.18f, "Đã nạp ${clipTracks.size} đoạn giọng đọc ElevenLabs (${lockedVoiceSpec.voiceName})...")
+        } else if (voiceDubbingService != null) {
             val activeSegments = segments.filter { it.vietnameseText.isNotBlank() }
             val failedSentences = mutableListOf<String>()
             activeSegments.forEachIndexed { idx, seg ->
@@ -427,7 +468,15 @@ object VideoExportService {
                 )
                 val audioFile = audioResult.getOrNull()
                 if (audioFile != null && audioFile.exists() && audioFile.length() > 44L) {
-                    dubbedAudioFiles.add(seg to audioFile)
+                    clipTracks.add(
+                        Stage5AudioClipTrack(
+                            indexNumber = if (seg.indexNumber > 0) seg.indexNumber else (idx + 1),
+                            startTimeMs = seg.startTimeMs,
+                            endTimeMs = seg.endTimeMs,
+                            label = "Câu #${idx + 1}",
+                            audioFile = audioFile
+                        )
+                    )
                 } else {
                     val reason = audioResult.exceptionOrNull()?.localizedMessage
                         ?: audioResult.exceptionOrNull()?.message
@@ -445,21 +494,21 @@ object VideoExportService {
             }
         }
 
-        // STEP 2: Hòa âm thông minh (Audio Ducking: Giảm nhạc nền khi có tiếng nói) & mã hóa sang AAC chuẩn
-        val masterAacFile: File? = if (dubbedAudioFiles.isNotEmpty()) {
-            onProgress(1, 0.22f, "Đang hòa âm (Audio Ducking) & mã hóa rãnh âm thanh AAC...")
-            prepareMasterAudioTrack(
+        // STEP 2: Hòa âm thông minh (Giảm nhỏ âm gốc khi có giọng đọc, giữ đúng mốc thời gian) & mã hóa AAC
+        val masterAacFile: File? = if (clipTracks.isNotEmpty()) {
+            onProgress(1, 0.22f, "Đang đặt giọng đọc đúng mốc thời gian & giảm nhỏ âm gốc...")
+            prepareMasterAudioTrackFromTracks(
                 context = context,
                 sourceVideoFile = sourceVideoFile,
-                durationMs = project.durationMs.coerceAtLeast(3000L),
-                ttsSegments = dubbedAudioFiles,
+                durationMs = effectiveDurationMs,
+                tracks = clipTracks,
                 dubbingConfig = project.dubbingConfig
             ) ?: throw IllegalStateException("Không thể tạo rãnh âm thanh hòa âm AAC để ghép vào video.")
         } else {
             null
         }
 
-        onProgress(2, 0.30f, "Khởi tạo bộ xử lý video và nạp cấu hình phụ đề...")
+        onProgress(2, 0.30f, "Đang khởi tạo bộ xuất MP4 dọc 1080x1920...")
 
         var burnInSuccess = false
         var failureReason: String? = null
@@ -472,13 +521,15 @@ object VideoExportService {
                 project = project,
                 segments = segments,
                 options = options,
+                isCancelled = { !this.isActive },
                 onProgress = onProgress
             )
         } catch (e: CancellationException) {
+            if (outputFile.exists()) outputFile.delete()
             throw e
         } catch (t: Throwable) {
-            failureReason = t.localizedMessage ?: t.message ?: t.javaClass.simpleName
-            Log.e(TAG, "Hardware MediaCodec burn-in error: $failureReason", t)
+            failureReason = Stage5ExportHelper.formatStage5VietnameseError(t)
+            Log.e(TAG, "Hardware MediaCodec 1080x1920 render error: $failureReason", t)
         } finally {
             try {
                 if (masterAacFile != null && masterAacFile.exists()) {
@@ -487,10 +538,10 @@ object VideoExportService {
             } catch (_: Exception) {}
         }
 
-        // Không che giấu lỗi bằng copy container gốc nếu burn-in thất bại
+        // Không che giấu lỗi bằng copy container gốc nếu render thất bại
         if (!burnInSuccess || !outputFile.exists() || outputFile.length() < 1000) {
             if (outputFile.exists()) outputFile.delete()
-            val detail = failureReason ?: "Bộ mã hóa video MediaCodec/MediaMuxer không tạo được tệp MP4 hợp lệ."
+            val detail = failureReason ?: "Bộ mã hóa video trên thiết bị không tạo được tệp MP4 1080x1920 hợp lệ."
             throw IllegalStateException("Xuất video thất bại: $detail")
         }
 
@@ -513,10 +564,46 @@ object VideoExportService {
         outputFile
     }
 
+    private fun probeVideoDurationMs(sourceVideoFile: File): Long? {
+        val retriever = MediaMetadataRetriever()
+        return try {
+            retriever.setDataSource(sourceVideoFile.absolutePath)
+            retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)?.toLongOrNull()
+        } catch (_: Exception) {
+            null
+        } finally {
+            try { retriever.release() } catch (_: Exception) {}
+        }
+    }
+
+    private fun createAvcEncoderSupportingSize(width: Int, height: Int): MediaCodec {
+        val list = MediaCodecList(MediaCodecList.REGULAR_CODECS)
+        for (info in list.codecInfos) {
+            if (!info.isEncoder) continue
+            if (!info.supportedTypes.any { it.equals(MediaFormat.MIMETYPE_VIDEO_AVC, ignoreCase = true) }) continue
+            val caps = try {
+                info.getCapabilitiesForType(MediaFormat.MIMETYPE_VIDEO_AVC)
+            } catch (_: Exception) {
+                continue
+            }
+            val videoCaps = caps.videoCapabilities ?: continue
+            if (videoCaps.isSizeSupported(width, height)) {
+                return try {
+                    MediaCodec.createByCodecName(info.name)
+                } catch (_: Exception) {
+                    continue
+                }
+            }
+        }
+        return MediaCodec.createEncoderByType(MediaFormat.MIMETYPE_VIDEO_AVC)
+    }
+
     /**
-     * Core Video Burn-in Engine:
-     * Reads frames from source video, renders the mask bar and Vietnamese subtitles,
-     * encodes to H.264, and muxes AAC audio (Voice Dubbing + Background Music) into MP4.
+     * Core Video Burn-in Engine (Giai đoạn 5):
+     * - Xuất MP4 dọc chuẩn 1080x1920 giữ đúng tỷ lệ hình gốc (không bóp méo).
+     * - Làm mờ chính xác vùng phụ đề gốc người dùng đã khoanh (`project.subtitleRoi`).
+     * - Đặt phụ đề tiếng Việt gọn gàng ngay trên vùng đã làm mờ, không chồng lên chữ gốc.
+     * - Ghép rãnh âm thanh đã hòa âm (giọng ElevenLabs đúng mốc thời gian + giảm nhỏ âm gốc).
      */
     private fun burnInSubtitlesWithMediaCodec(
         sourceVideoFile: File,
@@ -525,6 +612,7 @@ object VideoExportService {
         project: VideoProject,
         segments: List<SubtitleSegment>,
         options: FFmpegOptions,
+        isCancelled: () -> Boolean = { false },
         onProgress: (step: Int, percentage: Float, message: String) -> Unit
     ): Boolean {
         val retriever = MediaMetadataRetriever()
@@ -536,30 +624,27 @@ object VideoExportService {
             retriever.setDataSource(sourceVideoFile.absolutePath)
 
             val durationStr = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)
-            val durationMs = durationStr?.toLongOrNull() ?: project.durationMs.coerceAtLeast(3000L)
+            val durationMs = (durationStr?.toLongOrNull() ?: project.durationMs).coerceAtLeast(3000L)
 
-            val origWidth = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_WIDTH)?.toIntOrNull() ?: 720
-            val origHeight = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_HEIGHT)?.toIntOrNull() ?: 1280
+            val origWidth = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_WIDTH)?.toIntOrNull() ?: 1080
+            val origHeight = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_HEIGHT)?.toIntOrNull() ?: 1920
             val rotation = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_ROTATION)?.toIntOrNull() ?: 0
 
             val isRotated = (rotation == 90 || rotation == 270)
             val srcW = if (isRotated) origHeight else origWidth
             val srcH = if (isRotated) origWidth else origHeight
 
-            // Optimal target resolution (multiples of 16 for H.264 hardware encoders)
-            val isVertical = srcH >= srcW
-            val targetW: Int
-            val targetH: Int
-            if (isVertical) {
-                targetW = 384
-                targetH = 640
-            } else {
-                targetW = 640
-                targetH = 384
-            }
+            // Xuất chuẩn MP4 dọc 1080x1920 theo yêu cầu Giai đoạn 5
+            val targetW = Stage5ExportHelper.EXPORT_WIDTH
+            val targetH = Stage5ExportHelper.EXPORT_HEIGHT
+            val layout = Stage5ExportHelper.computeVertical1080x1920Layout(
+                srcWidth = srcW,
+                srcHeight = srcH,
+                roi = project.subtitleRoi
+            )
 
             val fps = 15
-            val totalFrames = ((durationMs / 1000f) * fps).toInt().coerceIn(1, 1800)
+            val totalFrames = ((durationMs / 1000f) * fps).toInt().coerceIn(1, 3600)
 
             // Setup MediaExtractor for Audio track (Prioritize mixed master AAC audio file)
             extractor = MediaExtractor()
@@ -591,13 +676,13 @@ object VideoExportService {
                 throw IllegalStateException("Rãnh âm thanh lồng tiếng không có audio track hợp lệ.")
             }
 
-            // Setup Video Encoder (H.264 / AVC)
-            encoder = MediaCodec.createEncoderByType(MediaFormat.MIMETYPE_VIDEO_AVC)
+            // Setup Video Encoder (H.264 / AVC 1080x1920)
+            encoder = createAvcEncoderSupportingSize(targetW, targetH)
             val colorFormat = selectColorFormat(encoder.codecInfo, MediaFormat.MIMETYPE_VIDEO_AVC)
 
             val videoFormat = MediaFormat.createVideoFormat(MediaFormat.MIMETYPE_VIDEO_AVC, targetW, targetH).apply {
                 setInteger(MediaFormat.KEY_COLOR_FORMAT, colorFormat)
-                setInteger(MediaFormat.KEY_BIT_RATE, (options.bitrateKbps.coerceIn(1500, 6000)) * 1000)
+                setInteger(MediaFormat.KEY_BIT_RATE, (options.bitrateKbps.coerceIn(2500, 8000)) * 1000)
                 setInteger(MediaFormat.KEY_FRAME_RATE, fps)
                 setInteger(MediaFormat.KEY_I_FRAME_INTERVAL, 1)
             }
@@ -708,15 +793,29 @@ object VideoExportService {
                 }
             }
 
-            // Encode all frames
+            val scaledWInt = layout.videoWidth.toInt().coerceIn(2, targetW)
+            val scaledHInt = layout.videoHeight.toInt().coerceIn(2, targetH)
+            val dstVideoRect = RectF(
+                layout.videoLeft,
+                layout.videoTop,
+                layout.videoLeft + layout.videoWidth,
+                layout.videoTop + layout.videoHeight
+            )
+            val backdropPaint = Paint().apply { alpha = 85 }
+
+            // Encode all frames from start to finish (1080x1920)
             for (frameIdx in 0 until totalFrames) {
+                if (isCancelled()) {
+                    throw CancellationException("Người dùng đã hủy xuất video MP4.")
+                }
+
                 val timeMs = (frameIdx * 1000L / fps)
                 val timeUs = timeMs * 1000L
 
-                // 1. Get raw frame from video
+                // 1. Get raw frame scaled to aspect-fit video bounds
                 val frameBitmap = try {
                     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O_MR1) {
-                        retriever.getScaledFrameAtTime(timeUs, MediaMetadataRetriever.OPTION_CLOSEST, targetW, targetH)
+                        retriever.getScaledFrameAtTime(timeUs, MediaMetadataRetriever.OPTION_CLOSEST, scaledWInt, scaledHInt)
                     } else {
                         retriever.getFrameAtTime(timeUs, MediaMetadataRetriever.OPTION_CLOSEST)
                     }
@@ -724,31 +823,33 @@ object VideoExportService {
                     null
                 }
 
-                // 2. Draw base frame onto canvas
+                // 2. Render 1080x1920 vertical background + centered aspect-preserving video frame
+                canvas.drawColor(Color.rgb(10, 14, 22))
                 if (frameBitmap != null) {
-                    val scaled = if (frameBitmap.width != targetW || frameBitmap.height != targetH) {
-                        Bitmap.createScaledBitmap(frameBitmap, targetW, targetH, true)
-                    } else frameBitmap
-                    canvas.drawBitmap(scaled, 0f, 0f, null)
-                    if (scaled != frameBitmap) scaled.recycle()
+                    if (layout.videoTop > 8f || layout.videoLeft > 8f) {
+                        val bgTiny = Bitmap.createScaledBitmap(frameBitmap, 48, 85, true)
+                        canvas.drawBitmap(bgTiny, null, RectF(0f, 0f, targetW.toFloat(), targetH.toFloat()), backdropPaint)
+                        bgTiny.recycle()
+                    }
+                    canvas.drawBitmap(frameBitmap, null, dstVideoRect, null)
                     frameBitmap.recycle()
-                } else {
-                    canvas.drawColor(Color.BLACK)
                 }
 
-                // 3. Draw Mask Bar to conceal original Chinese subtitles
-                drawMaskOnCanvas(canvas, targetW, targetH, project.maskConfig)
+                // 3. Làm mờ vùng phụ đề gốc người dùng đã khoanh ở Bước 2 (SubtitleRoi)
+                drawBlurredRoiMask(
+                    canvas = canvas,
+                    compositeBitmap = compositeBitmap,
+                    layout = layout,
+                    maskConfig = project.maskConfig
+                )
 
-                // 4. Draw Vietnamese Subtitle for active segment
+                // 4. Đặt phụ đề tiếng Việt lên đúng vùng vừa làm mờ (không chồng lên chữ gốc)
                 val activeSeg = segments.find { it.startTimeMs <= timeMs && timeMs <= it.endTimeMs }
                 if (activeSeg != null && activeSeg.vietnameseText.isNotBlank()) {
-                    val maskYCenter = targetH * (project.maskConfig.yPercent / 100f)
-                    drawSubtitleOnCanvas(
+                    drawVietnameseSubtitleInRoi(
                         canvas = canvas,
                         text = activeSeg.vietnameseText,
-                        videoWidth = targetW,
-                        videoHeight = targetH,
-                        maskYCenter = maskYCenter,
+                        layout = layout,
                         subtitleConfig = project.subtitleConfig
                     )
                 }
@@ -773,7 +874,7 @@ object VideoExportService {
 
                 // Report progress
                 val pct = 0.30f + 0.58f * (frameIdx.toFloat() / totalFrames)
-                onProgress(2, pct, "Đang nhúng dải che, phụ đề & hòa âm (${frameIdx + 1}/$totalFrames)...")
+                onProgress(2, pct, "Đang xuất MP4 1080x1920 (${frameIdx + 1}/$totalFrames khung hình)...")
             }
 
             // Signal End of Stream
@@ -854,13 +955,44 @@ object VideoExportService {
         ttsSegments: List<Pair<SubtitleSegment, File>>,
         dubbingConfig: DubbingConfig
     ): File? {
+        val tracks = ttsSegments.mapIndexed { idx, (seg, file) ->
+            Stage5AudioClipTrack(
+                indexNumber = if (seg.indexNumber > 0) seg.indexNumber else (idx + 1),
+                startTimeMs = seg.startTimeMs,
+                endTimeMs = seg.endTimeMs,
+                label = "Câu #${idx + 1}",
+                audioFile = file
+            )
+        }
+        return prepareMasterAudioTrackFromTracks(
+            context = context,
+            sourceVideoFile = sourceVideoFile,
+            durationMs = durationMs,
+            tracks = tracks,
+            dubbingConfig = dubbingConfig
+        )
+    }
+
+    /**
+     * Hòa âm Giai đoạn 5:
+     * - Đặt các đoạn giọng đọc ElevenLabs đúng mốc thời gian (căn chỉnh stereo chẵn, không chèn đè nhau).
+     * - Giảm nhỏ âm thanh gốc mượt mà (~15%) trong lúc có giọng đọc và giữ ~90% ở khoảng lặng.
+     * - Mã hóa ra tệp AAC (.m4a) 44.1kHz Stereo để ghép vào MP4 1080x1920.
+     */
+    fun prepareMasterAudioTrackFromTracks(
+        context: Context,
+        sourceVideoFile: File,
+        durationMs: Long,
+        tracks: List<Stage5AudioClipTrack>,
+        dubbingConfig: DubbingConfig
+    ): File? {
         val sampleRate = 44100
         val channels = 2
         val totalDurationSec = (durationMs.toFloat() / 1000f).coerceAtLeast(1.0f)
-        val totalSamples = (totalDurationSec * sampleRate * channels).toInt()
+        val totalSamples = (totalDurationSec * sampleRate * channels).toInt().let { it - (it % channels) }.coerceAtLeast(channels)
         val masterPcm = ShortArray(totalSamples)
 
-        // 1. Trích xuất và giải mã âm thanh nền gốc từ video nguồn sang PCM 44.1kHz Stereo
+        // 1. Giải mã âm thanh nền gốc từ video nguồn sang PCM 44.1kHz Stereo
         val bgPcm = decodeAudioToPcm(sourceVideoFile, sampleRate, channels)
         if (bgPcm != null && bgPcm.isNotEmpty()) {
             val copyLen = minOf(bgPcm.size, totalSamples)
@@ -870,45 +1002,76 @@ object VideoExportService {
             Log.d(TAG, "Source video has no audio track, initialized silent background")
         }
 
-        // 2. Phân tích vùng phát âm thoại để áp dụng Audio Ducking (Hỗ trợ cả WAV lẫn MP3/M4A/AAC từ Edge-TTS)
-        val duckingGain = FloatArray(totalSamples) { 1.0f }
-        val loadedTtsSegments = mutableListOf<Pair<SubtitleSegment, ShortArray>>()
-
-        for ((seg, audioFile) in ttsSegments) {
-            val segPcm = readAnyAudioToPcm(audioFile, sampleRate, channels)
+        // 2. Giải mã từng đoạn giọng đọc (MP3/WAV/M4A) sang PCM chuẩn
+        val loadedTrackPcms = mutableListOf<ShortArray>()
+        for (track in tracks) {
+            val segPcm = readAnyAudioToPcm(track.audioFile, sampleRate, channels)
             if (segPcm == null || segPcm.isEmpty()) {
-                throw IllegalStateException("Không thể giải mã tệp giọng đọc '${audioFile.name}' (định dạng không hợp lệ hoặc tệp hỏng).")
+                throw IllegalStateException("Không thể giải mã tệp giọng đọc ${track.label} ('${track.audioFile.name}'). Hãy quay lại Bước 4 tạo lại đoạn này.")
             }
-            loadedTtsSegments.add(seg to segPcm)
-            val startSample = ((seg.startTimeMs.toFloat() / 1000f) * sampleRate * channels).toInt().coerceIn(0, totalSamples)
-            val speechSamples = segPcm.size
-            val endSample = minOf(startSample + speechSamples, totalSamples)
+            loadedTrackPcms.add(segPcm)
+        }
 
-            val duckVolume = dubbingConfig.originalAudioVolume.coerceIn(0f, 1f)
-            for (i in startSample until endSample) {
-                duckingGain[i] = duckVolume
+        // 3. Lập lịch hòa âm không trùng lặp + tạo đường cong giảm nhỏ âm gốc mượt (ramp 80ms)
+        val mixWindows = Stage5ExportHelper.buildAudioMixWindows(
+            tracks = tracks,
+            trackSampleCounts = loadedTrackPcms.map { it.size },
+            sampleRate = sampleRate,
+            channels = channels,
+            totalSamples = totalSamples
+        )
+        val idleGain = Stage5ExportHelper.DEFAULT_IDLE_BG_VOLUME
+        val duckGain = dubbingConfig.originalAudioVolume.coerceIn(0f, 0.28f)
+        val gainCurve = FloatArray(totalSamples) { idleGain }
+        val rampSamples = ((0.08 * sampleRate) * channels).toInt().let { it - (it % channels) }
+
+        for (w in mixWindows) {
+            for (i in w.startSample until w.endSample) {
+                gainCurve[i] = minOf(gainCurve[i], duckGain)
+            }
+            val leadStart = (w.startSample - rampSamples).coerceAtLeast(0)
+            for (i in leadStart until w.startSample) {
+                val frac = (i - leadStart).toFloat() / rampSamples.coerceAtLeast(1)
+                val target = idleGain + (duckGain - idleGain) * frac
+                gainCurve[i] = minOf(gainCurve[i], target)
+            }
+            val tailEnd = (w.endSample + rampSamples).coerceAtMost(totalSamples)
+            for (i in w.endSample until tailEnd) {
+                val frac = (i - w.endSample).toFloat() / rampSamples.coerceAtLeast(1)
+                val target = duckGain + (idleGain - duckGain) * frac
+                gainCurve[i] = minOf(gainCurve[i], target)
             }
         }
 
-        // 3. Áp dụng ducking cho nhạc nền và hòa trộn giọng đọc TTS
+        // Áp dụng giảm âm gốc
         for (i in 0 until totalSamples) {
-            val bg = masterPcm[i] * duckingGain[i]
-            masterPcm[i] = bg.toInt().coerceIn(-32768, 32767).toShort()
+            masterPcm[i] = (masterPcm[i] * gainCurve[i]).toInt().coerceIn(-32768, 32767).toShort()
         }
 
-        for ((seg, segPcm) in loadedTtsSegments) {
-            val startSample = ((seg.startTimeMs.toFloat() / 1000f) * sampleRate * channels).toInt().coerceIn(0, totalSamples)
-            val voiceVolume = dubbingConfig.dubVoiceVolume.coerceIn(0f, 2f)
+        // Trộn từng đoạn giọng đọc đúng mốc thời gian (fade-out đuôi nếu chạm mốc đoạn sau)
+        val voiceVolume = dubbingConfig.dubVoiceVolume.coerceIn(0.6f, 2.0f)
+        val tracksSortedByStart = tracks.zip(loadedTrackPcms).sortedBy { it.first.startTimeMs }
+        for (idx in mixWindows.indices) {
+            val w = mixWindows[idx]
+            val segPcm = tracksSortedByStart[idx].second
+            val count = minOf(w.activeSpeechSamples, segPcm.size)
+            val fadeStartOffset = (count - w.fadeOutSamples).coerceAtLeast(0)
 
-            for (j in segPcm.indices) {
-                val targetIdx = startSample + j
+            for (j in 0 until count) {
+                val targetIdx = w.startSample + j
                 if (targetIdx >= totalSamples) break
-                val mixed = (masterPcm[targetIdx] + (segPcm[j] * voiceVolume).toInt()).coerceIn(-32768, 32767)
+                val env = if (w.fadeOutSamples > 0 && j >= fadeStartOffset) {
+                    val rem = (count - j).toFloat() / w.fadeOutSamples.toFloat()
+                    rem.coerceIn(0f, 1f)
+                } else {
+                    1f
+                }
+                val mixed = (masterPcm[targetIdx] + (segPcm[j] * voiceVolume * env).toInt()).coerceIn(-32768, 32767)
                 masterPcm[targetIdx] = mixed.toShort()
             }
         }
 
-        // 4. Mã hóa toàn bộ dữ liệu PCM đã hòa âm sang chuẩn AAC (.m4a)
+        // 4. Mã hóa toàn bộ PCM đã hòa âm sang AAC (.m4a)
         val cacheAudioDir = File(context.cacheDir, "master_audio").apply { mkdirs() }
         val outputAacFile = File(cacheAudioDir, "master_dub_${System.currentTimeMillis()}.m4a")
 
@@ -1265,7 +1428,7 @@ object VideoExportService {
 
     /**
      * Module 2: Creates standalone dubbed audio file (.wav) from SRT segments
-     * and saves to Downloads/XThoang_AI
+     * and saves to Downloads/Rexth
      */
     suspend fun exportDubbedAudioFile(
         context: Context,
@@ -1274,9 +1437,9 @@ object VideoExportService {
     ): File = withContext(Dispatchers.IO) {
         val timestamp = SimpleDateFormat("yyyyMMdd_HHmmss", Locale.getDefault()).format(Date())
         val cleanTitle = project.title.replace(Regex("[^a-zA-Z0-9_-]"), "_").take(30)
-        val fileName = "XThoangAI_${cleanTitle}_${project.dubbingConfig.voiceId}_$timestamp.wav"
+        val fileName = "Rexth_${cleanTitle}_${project.dubbingConfig.voiceId}_$timestamp.wav"
 
-        val audioDir = File(context.getExternalFilesDir(Environment.DIRECTORY_MUSIC), "XThoang_AI")
+        val audioDir = File(context.getExternalFilesDir(Environment.DIRECTORY_MUSIC), "Rexth")
         if (!audioDir.exists()) audioDir.mkdirs()
         val masterWav = File(audioDir, fileName)
 
@@ -1376,6 +1539,133 @@ object VideoExportService {
         header[42] = ((totalAudioLen shr 16) and 0xff).toByte()
         header[43] = ((totalAudioLen shr 24) and 0xff).toByte()
         out.write(header, 0, 44)
+    }
+
+    /**
+     * Làm mờ pixel trực tiếp trên vùng ROI người dùng đã khoanh ở Bước 2 (box/downscale blur đa tầng)
+     * kèm lớp phủ tối dịu để che hoàn toàn chữ gốc và làm nổi bật phụ đề tiếng Việt.
+     */
+    fun drawBlurredRoiMask(
+        canvas: Canvas,
+        compositeBitmap: Bitmap,
+        layout: Stage5ExportLayout,
+        maskConfig: MaskConfig
+    ) {
+        val x = layout.roiLeft.toInt().coerceIn(0, compositeBitmap.width - 2)
+        val y = layout.roiTop.toInt().coerceIn(0, compositeBitmap.height - 2)
+        val w = layout.roiWidth.toInt().coerceIn(2, compositeBitmap.width - x)
+        val h = layout.roiHeight.toInt().coerceIn(2, compositeBitmap.height - y)
+
+        val roiRect = RectF(x.toFloat(), y.toFloat(), (x + w).toFloat(), (y + h).toFloat())
+        val radius = (maskConfig.cornerRadiusDp * (layout.canvasHeight / 720f)).coerceIn(8f, 28f)
+
+        var cropped: Bitmap? = null
+        var tiny1: Bitmap? = null
+        var blurStep: Bitmap? = null
+        var tiny2: Bitmap? = null
+        try {
+            cropped = Bitmap.createBitmap(compositeBitmap, x, y, w, h)
+            val downW = (w / 14).coerceIn(6, 64)
+            val downH = (h / 14).coerceIn(4, 32)
+            tiny1 = Bitmap.createScaledBitmap(cropped, downW, downH, true)
+            blurStep = Bitmap.createScaledBitmap(tiny1, (w / 4).coerceAtLeast(12), (h / 4).coerceAtLeast(8), true)
+            tiny2 = Bitmap.createScaledBitmap(blurStep, downW, downH, true)
+
+            canvas.save()
+            val clipPath = android.graphics.Path().apply {
+                addRoundRect(roiRect, radius, radius, android.graphics.Path.Direction.CW)
+            }
+            canvas.clipPath(clipPath)
+            canvas.drawBitmap(tiny2, null, roiRect, Paint(Paint.FILTER_BITMAP_FLAG))
+
+            val scrimPaint = Paint().apply {
+                isAntiAlias = true
+                color = try { Color.parseColor(maskConfig.colorHex) } catch (_: Exception) { Color.rgb(8, 12, 20) }
+                alpha = (maskConfig.opacity.coerceIn(0.45f, 0.90f) * 185).toInt()
+                style = Paint.Style.FILL
+            }
+            canvas.drawRect(roiRect, scrimPaint)
+            canvas.restore()
+        } catch (_: Throwable) {
+            val fallbackPaint = Paint().apply {
+                isAntiAlias = true
+                color = Color.argb(215, 10, 14, 22)
+                style = Paint.Style.FILL
+            }
+            canvas.drawRoundRect(roiRect, radius, radius, fallbackPaint)
+        } finally {
+            cropped?.recycle()
+            tiny1?.recycle()
+            blurStep?.recycle()
+            tiny2?.recycle()
+        }
+    }
+
+    /**
+     * Vẽ phụ đề tiếng Việt tối đa 2 dòng gọn gàng bên trong vùng ROI đã làm mờ,
+     * tự thu cỡ chữ nếu câu dài để không bao giờ tràn ra đè chữ gốc bên ngoài.
+     */
+    fun drawVietnameseSubtitleInRoi(
+        canvas: Canvas,
+        text: String,
+        layout: Stage5ExportLayout,
+        subtitleConfig: SubtitleConfig
+    ) {
+        if (text.isBlank()) return
+
+        val roiRect = RectF(layout.roiLeft, layout.roiTop, layout.roiRight, layout.roiBottom)
+        val maxLineWidth = (layout.roiWidth * 0.92f).coerceAtLeast(80f)
+        val maxTextHeight = (layout.roiHeight * 0.88f).coerceAtLeast(36f)
+        val scale = layout.canvasHeight / 720f
+
+        var textSizePx = (subtitleConfig.fontSizeSp * scale * 1.15f).coerceIn(26f, 52f)
+        val fillPaint = Paint().apply {
+            isAntiAlias = true
+            isDither = true
+            typeface = Typeface.create(Typeface.DEFAULT, if (subtitleConfig.isBold) Typeface.BOLD else Typeface.NORMAL)
+            textAlign = Paint.Align.CENTER
+            color = try { Color.parseColor(subtitleConfig.textColorHex) } catch (_: Exception) { Color.WHITE }
+            style = Paint.Style.FILL
+        }
+
+        // Thu nhỏ dần cỡ chữ nếu vượt quá 2 dòng hoặc chiều cao vùng khoanh
+        var lines: List<String> = emptyList()
+        while (textSizePx >= 22f) {
+            fillPaint.textSize = textSizePx
+            val candidate = text.lines().flatMap { wrapText(it.trim(), fillPaint, maxLineWidth) }.filter { it.isNotBlank() }
+            val lineHeight = textSizePx * 1.24f
+            if (candidate.size <= 2 && candidate.size * lineHeight <= maxTextHeight) {
+                lines = candidate
+                break
+            }
+            textSizePx -= 2f
+        }
+        if (lines.isEmpty()) {
+            fillPaint.textSize = textSizePx.coerceAtLeast(22f)
+            lines = wrapText(text.replace("\n", " "), fillPaint, maxLineWidth).take(2)
+        }
+
+        val strokePaint = Paint(fillPaint).apply {
+            color = try { Color.parseColor(subtitleConfig.strokeColorHex) } catch (_: Exception) { Color.BLACK }
+            style = Paint.Style.STROKE
+            strokeWidth = (subtitleConfig.strokeWidthDp * scale * 1.8f).coerceIn(4f, 10f)
+            strokeJoin = Paint.Join.ROUND
+            strokeCap = Paint.Cap.ROUND
+        }
+
+        val lineHeight = textSizePx * 1.24f
+        val totalHeight = lines.size * lineHeight
+        var baselineY = roiRect.centerY() - (totalHeight / 2f) + (textSizePx * 0.82f)
+        val centerX = roiRect.centerX()
+
+        canvas.save()
+        canvas.clipRect(roiRect)
+        for (line in lines) {
+            canvas.drawText(line, centerX, baselineY, strokePaint)
+            canvas.drawText(line, centerX, baselineY, fillPaint)
+            baselineY += lineHeight
+        }
+        canvas.restore()
     }
 
     /**
@@ -1524,29 +1814,58 @@ object VideoExportService {
         var i = 0
 
         for (row in 0 until height) {
-            for (col in 0 until width) {
-                val pixel = argb[i++]
-                val r = (pixel shr 16) and 0xff
-                val g = (pixel shr 8) and 0xff
-                val b = pixel and 0xff
+            val isEvenRow = (row and 1) == 0
+            if (isEvenRow) {
+                var col = 0
+                while (col + 1 < width) {
+                    val p0 = argb[i++]
+                    val r0 = (p0 shr 16) and 0xff
+                    val g0 = (p0 shr 8) and 0xff
+                    val b0 = p0 and 0xff
+                    val y0 = ((66 * r0 + 129 * g0 + 25 * b0 + 128) shr 8) + 16
+                    yuv[yIndex++] = y0.coerceIn(0, 255).toByte()
 
-                val y = (66 * r + 129 * g + 25 * b + 128 shr 8) + 16
-                val u = (-38 * r - 74 * g + 112 * b + 128 shr 8) + 128
-                val v = (112 * r - 94 * g - 18 * b + 128 shr 8) + 128
-
-                yuv[yIndex++] = (if (y < 0) 0 else if (y > 255) 255 else y).toByte()
-
-                if (row % 2 == 0 && col % 2 == 0) {
-                    val uByte = (if (u < 0) 0 else if (u > 255) 255 else u).toByte()
-                    val vByte = (if (v < 0) 0 else if (v > 255) 255 else v).toByte()
-
+                    val u = (((-38 * r0 - 74 * g0 + 112 * b0 + 128) shr 8) + 128).coerceIn(0, 255).toByte()
+                    val v = (((112 * r0 - 94 * g0 - 18 * b0 + 128) shr 8) + 128).coerceIn(0, 255).toByte()
                     if (isPlanar) {
-                        yuv[uIndex++] = uByte
-                        yuv[vIndex++] = vByte
+                        yuv[uIndex++] = u
+                        yuv[vIndex++] = v
                     } else {
-                        yuv[uvIndex++] = uByte
-                        yuv[uvIndex++] = vByte
+                        yuv[uvIndex++] = u
+                        yuv[uvIndex++] = v
                     }
+
+                    val p1 = argb[i++]
+                    val r1 = (p1 shr 16) and 0xff
+                    val g1 = (p1 shr 8) and 0xff
+                    val b1 = p1 and 0xff
+                    val y1 = ((66 * r1 + 129 * g1 + 25 * b1 + 128) shr 8) + 16
+                    yuv[yIndex++] = y1.coerceIn(0, 255).toByte()
+                    col += 2
+                }
+                if (col < width) {
+                    val p = argb[i++]
+                    val r = (p shr 16) and 0xff
+                    val g = (p shr 8) and 0xff
+                    val b = p and 0xff
+                    yuv[yIndex++] = (((66 * r + 129 * g + 25 * b + 128) shr 8) + 16).coerceIn(0, 255).toByte()
+                    val u = (((-38 * r - 74 * g + 112 * b + 128) shr 8) + 128).coerceIn(0, 255).toByte()
+                    val v = (((112 * r - 94 * g - 18 * b + 128) shr 8) + 128).coerceIn(0, 255).toByte()
+                    if (isPlanar) {
+                        if (uIndex < yuv.size) yuv[uIndex++] = u
+                        if (vIndex < yuv.size) yuv[vIndex++] = v
+                    } else if (uvIndex + 1 < yuv.size) {
+                        yuv[uvIndex++] = u
+                        yuv[uvIndex++] = v
+                    }
+                }
+            } else {
+                for (col in 0 until width) {
+                    val p = argb[i++]
+                    val r = (p shr 16) and 0xff
+                    val g = (p shr 8) and 0xff
+                    val b = p and 0xff
+                    yuv[yIndex++] = (((66 * r + 129 * g + 25 * b + 128) shr 8) + 16).coerceIn(0, 255).toByte()
                 }
             }
         }
@@ -1561,19 +1880,4 @@ object VideoExportService {
         segments: List<SubtitleSegment>,
         onProgress: (step: Int, percentage: Float, message: String) -> Unit
     ): File = renderVideoWithFFmpeg(context, project, segments, FFmpegOptions(), onProgress)
-
-    /**
-     * Xuất video bằng quy trình 3 bước của VideoExportEngine (FFmpegKit)
-     */
-    suspend fun exportWithVideoExportEngine(
-        context: Context,
-        inputVideo: File,
-        subtitleFile: File,
-        dubbedAudioFile: File,
-        outputFile: File,
-        onStepChange: (String) -> Unit = {}
-    ): Boolean {
-        val engine = VideoExportEngine(context)
-        return engine.executeThreeStepExport(inputVideo, subtitleFile, dubbedAudioFile, outputFile, onStepChange)
-    }
 }

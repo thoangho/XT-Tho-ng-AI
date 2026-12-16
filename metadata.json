@@ -1,6 +1,6 @@
 {
-  "name": "XT Thoáng AI",
-  "description": "XT Thoáng AI - Hệ thống dịch video, lồng tiếng thông minh và biên tập phụ đề tự động",
+  "name": "Rexth",
+  "description": "Rexth - Ứng dụng dịch video tiếng Trung sang tiếng Việt cho kênh video ngắn",
   "requestFramePermissions": [],
   "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
 }

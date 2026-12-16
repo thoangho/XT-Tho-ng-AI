@@ -75,6 +75,7 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.aistudio.dubstudio.vmqxrt.video.Stage5ReadinessReport
 import com.example.data.model.VideoProject
 import com.example.data.video.FFmpegOptions
 import com.example.util.BatteryInfo
@@ -111,6 +112,8 @@ fun FinalExportButton(
     onDownloadFile: (File, String) -> Unit,
     onOpenFile: (File, String) -> Unit,
     batteryInfo: BatteryInfo = BatteryInfo(),
+    readinessReport: Stage5ReadinessReport? = null,
+    onGoToBlockingStep: (() -> Unit)? = null,
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
@@ -171,13 +174,13 @@ fun FinalExportButton(
 
                     Column {
                         Text(
-                            text = "Xuất Video Hoàn Chỉnh",
+                            text = "Xuất Video MP4 Dọc (1080x1920)",
                             color = Color.White,
                             fontSize = 15.sp,
                             fontWeight = FontWeight.Bold
                         )
                         Text(
-                            text = "${ffmpegOptions.videoCodec} • ${ffmpegOptions.preset} • ${ffmpegOptions.threads} threads",
+                            text = "Làm mờ vùng khoanh • Phụ đề Việt • Giọng đọc khớp mốc",
                             color = StudioCyan,
                             fontSize = 11.sp
                         )
@@ -338,6 +341,83 @@ fun FinalExportButton(
             }
 
             if (!isRendering) {
+                val canExportNow = readinessReport?.isReady != false
+                if (readinessReport != null && !readinessReport.isReady) {
+                    Surface(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("stage5_readiness_warning"),
+                        shape = RoundedCornerShape(12.dp),
+                        color = StudioAmber.copy(alpha = 0.14f),
+                        border = androidx.compose.foundation.BorderStroke(1.dp, StudioAmber.copy(alpha = 0.65f))
+                    ) {
+                        Column(
+                            modifier = Modifier.padding(12.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Text(
+                                text = "Chưa đủ điều kiện để xuất MP4 1080x1920:",
+                                color = StudioAmber,
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.Bold
+                            )
+                            readinessReport.blockingReasonsVi.forEach { reason ->
+                                Text(
+                                    text = "• $reason",
+                                    color = Color.White.copy(alpha = 0.88f),
+                                    fontSize = 11.sp,
+                                    lineHeight = 16.sp
+                                )
+                            }
+                            if (onGoToBlockingStep != null) {
+                                OutlinedButton(
+                                    onClick = onGoToBlockingStep,
+                                    shape = RoundedCornerShape(8.dp),
+                                    colors = ButtonDefaults.outlinedButtonColors(contentColor = StudioAmber),
+                                    border = androidx.compose.foundation.BorderStroke(1.dp, StudioAmber),
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .testTag("stage5_fix_prerequisites_button")
+                                ) {
+                                    Text(
+                                        text = if (!readinessReport.isStage3Approved) "Mở Bước 3 duyệt dịch" else "Mở Bước 4 tạo & khóa giọng",
+                                        fontSize = 12.sp,
+                                        fontWeight = FontWeight.Bold
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+
+                Button(
+                    onClick = { onTriggerFFmpegRender(ffmpegOptions) },
+                    enabled = canExportNow,
+                    shape = RoundedCornerShape(12.dp),
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = StudioGreen,
+                        contentColor = StudioBgDark,
+                        disabledContainerColor = StudioBorder.copy(alpha = 0.4f),
+                        disabledContentColor = Color.White.copy(alpha = 0.45f)
+                    ),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(50.dp)
+                        .testTag("stage5_export_mp4_button")
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.Movie,
+                        contentDescription = "Xuất MP4 1080x1920",
+                        modifier = Modifier.size(20.dp)
+                    )
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Text(
+                        text = "Xuất Video MP4 Dọc 1080x1920",
+                        fontSize = 14.sp,
+                        fontWeight = FontWeight.Bold
+                    )
+                }
+
                 Surface(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -347,35 +427,35 @@ fun FinalExportButton(
                     border = androidx.compose.foundation.BorderStroke(1.dp, StudioCyan.copy(alpha = 0.5f))
                 ) {
                     Row(
-                        modifier = Modifier.padding(14.dp),
+                        modifier = Modifier.padding(12.dp),
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(10.dp)
                     ) {
                         Surface(
                             shape = CircleShape,
                             color = StudioGreen.copy(alpha = 0.2f),
-                            modifier = Modifier.size(36.dp)
+                            modifier = Modifier.size(34.dp)
                         ) {
                             Box(contentAlignment = Alignment.Center) {
                                 Icon(
                                     imageVector = Icons.Default.FileDownload,
                                     contentDescription = null,
                                     tint = StudioGreen,
-                                    modifier = Modifier.size(20.dp)
+                                    modifier = Modifier.size(18.dp)
                                 )
                             }
                         }
 
                         Column(modifier = Modifier.weight(1f)) {
                             Text(
-                                text = "Sẵn sàng xuất video hoàn chỉnh",
+                                text = if (canExportNow) "Sẵn sàng ghép MP4 dọc 1080x1920" else "Hoàn tất Bước 3 và Bước 4 trước",
                                 color = Color.White,
                                 fontSize = 13.sp,
                                 fontWeight = FontWeight.Bold
                             )
                             Text(
-                                text = "Nhấn nút 'Xuất video' ở góc trên cùng bên phải màn hình để xuất file MP4 trọn vẹn (Hình ảnh + Giọng lồng tiếng + Phụ đề).",
-                                color = Color.White.copy(alpha = 0.7f),
+                                text = "Tự động làm mờ vùng chữ gốc bạn đã khoanh, đặt phụ đề Việt và trộn giọng ElevenLabs (giảm nhỏ âm gốc).",
+                                color = Color.White.copy(alpha = 0.72f),
                                 fontSize = 11.sp,
                                 lineHeight = 16.sp
                             )
@@ -435,8 +515,8 @@ fun FinalExportButton(
                         )
 
                         Text(
-                            text = "Audio Ducking BGM 10% • Subtitle Masking RGBA • Libx264 Ultrafast",
-                            color = Color.White.copy(alpha = 0.5f),
+                            text = "MP4 1080x1920 • Làm mờ vùng khoanh • Giọng ElevenLabs & giảm nhỏ âm gốc",
+                            color = Color.White.copy(alpha = 0.6f),
                             fontSize = 10.sp
                         )
                     }

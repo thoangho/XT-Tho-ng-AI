@@ -79,7 +79,7 @@ class FirestoreProjectRepository(
         return try {
             val docRef = db.collection("users").document(uid)
             val existingSnap = docRef.get().await()
-            val safeName = (user.displayName ?: "Người dùng XT Thoáng AI").trim().take(100)
+            val safeName = (user.displayName ?: "Người dùng Rexth").trim().take(100)
             val safeEmail = user.email?.trim()?.takeIf { it.isNotEmpty() }?.take(254)
 
             if (!existingSnap.exists()) {

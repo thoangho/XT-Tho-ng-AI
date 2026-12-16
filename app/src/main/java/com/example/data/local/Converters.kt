@@ -5,6 +5,7 @@ import com.example.data.model.AspectRatio
 import com.aistudio.dubstudio.vmqxrt.model.DubbingConfig
 import com.example.data.model.MaskConfig
 import com.example.data.model.SubtitleConfig
+import com.example.data.model.SubtitleRoi
 import com.example.data.model.TranslationEngine
 import org.json.JSONObject
 
@@ -122,6 +123,33 @@ class Converters {
             )
         } catch (_: Exception) {
             DubbingConfig()
+        }
+    }
+
+    @TypeConverter
+    fun fromSubtitleRoi(roi: SubtitleRoi): String {
+        val norm = roi.normalized()
+        val json = JSONObject()
+        json.put("left", norm.left.toDouble())
+        json.put("top", norm.top.toDouble())
+        json.put("right", norm.right.toDouble())
+        json.put("bottom", norm.bottom.toDouble())
+        return json.toString()
+    }
+
+    @TypeConverter
+    fun toSubtitleRoi(value: String?): SubtitleRoi {
+        if (value.isNullOrBlank()) return SubtitleRoi()
+        return try {
+            val json = JSONObject(value)
+            SubtitleRoi(
+                left = json.optDouble("left", 0.06).toFloat(),
+                top = json.optDouble("top", 0.68).toFloat(),
+                right = json.optDouble("right", 0.94).toFloat(),
+                bottom = json.optDouble("bottom", 0.89).toFloat()
+            ).normalized()
+        } catch (_: Exception) {
+            SubtitleRoi()
         }
     }
 }

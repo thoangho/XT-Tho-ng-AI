@@ -30,11 +30,12 @@ import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.CloudSync
 import androidx.compose.material.icons.filled.FileDownload
-import androidx.compose.material.icons.filled.Key
 import androidx.compose.material.icons.filled.Layers
 import androidx.compose.material.icons.filled.Movie
 import androidx.compose.material.icons.filled.RecordVoiceOver
 import androidx.compose.material.icons.filled.TableChart
+import androidx.compose.material.icons.filled.Translate
+import androidx.compose.material.icons.filled.UploadFile
 import androidx.compose.material.icons.filled.VideoLibrary
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
@@ -89,9 +90,12 @@ import com.example.ui.components.VoiceDubbingOverlayDialog
 import com.example.ui.components.MaskControlsCard
 import com.example.ui.components.ProcessingProgressDialog
 import com.example.ui.components.SampleVideoPickerSheet
-import com.example.ui.components.SubtitleEditorTable
+import com.aistudio.dubstudio.vmqxrt.tts.ElevenLabsTtsEngine
+import com.example.ui.components.Stage2ExtractionTableCard
+import com.example.ui.components.Stage3ReviewCard
+import com.example.ui.components.Stage4ElevenLabsVoiceCard
+import com.example.ui.components.SubtitleRoiFrameSelectorCard
 import com.example.ui.components.VideoPlayerWithOverlay
-import com.example.ui.components.VoiceSelectionCard
 import com.example.ui.theme.StudioAmber
 import com.example.ui.theme.StudioBgDark
 import com.example.ui.theme.StudioBorder
@@ -173,7 +177,7 @@ fun StudioMainScreen(
                             border = androidx.compose.foundation.BorderStroke(1.dp, StudioCyan.copy(alpha = 0.6f))
                         ) {
                             Text(
-                                text = "XT",
+                                text = "RX",
                                 color = StudioCyan,
                                 fontSize = 12.sp,
                                 fontWeight = FontWeight.Black,
@@ -185,7 +189,7 @@ fun StudioMainScreen(
 
                         Column(modifier = Modifier.wrapContentWidth()) {
                             Text(
-                                text = "XT Thoáng AI",
+                                text = "Rexth",
                                 color = Color.White,
                                 fontSize = 15.sp,
                                 fontWeight = FontWeight.Bold,
@@ -193,7 +197,7 @@ fun StudioMainScreen(
                                 softWrap = false
                             )
                             Text(
-                                text = "Dịch & Lồng tiếng AI",
+                                text = "Dịch video Trung → Việt",
                                 color = StudioCyan,
                                 fontSize = 9.sp,
                                 maxLines = 1,
@@ -209,28 +213,15 @@ fun StudioMainScreen(
                                 cloudSyncViewModel.clearMessages()
                                 showCloudSyncDialog = true
                             },
-                            modifier = Modifier.size(32.dp).testTag("cloud_sync_button")
+                            modifier = Modifier.testTag("cloud_sync_button")
                         ) {
                             Icon(
                                 imageVector = Icons.Default.CloudSync,
-                                contentDescription = "Đồng bộ Cloud Firestore",
+                                contentDescription = "Đồng bộ đám mây",
                                 tint = StudioCyan,
-                                modifier = Modifier.size(16.dp)
+                                modifier = Modifier.size(18.dp)
                             )
                         }
-                    }
-
-                    // API Key Setting Icon Button
-                    IconButton(
-                        onClick = { viewModel.openApiKeyDialog() },
-                        modifier = Modifier.size(32.dp).testTag("api_key_settings_button")
-                    ) {
-                        Icon(
-                            imageVector = Icons.Default.Key,
-                            contentDescription = "Cài đặt Gemini AI (Firebase AI Logic đã kích hoạt)",
-                            tint = StudioGreen,
-                            modifier = Modifier.size(16.dp)
-                        )
                     }
 
                     // Hiển thị 2 nút 'Dịch Phụ Đề' và 'Xuất video' CHỈ KHI đã nạp/chọn video thành công
@@ -238,13 +229,13 @@ fun StudioMainScreen(
                     val hasVideo = state.hasVideoLoaded && state.activeProject != null
 
                     if (hasVideo) {
-                        // Core Translation Button (Whisper + Gemini AI with error check)
+                        // Primary Stage 2 Action Button: Scan 1fps frames + Chinese Speech
                         Button(
                             onClick = {
                                 if (state.activeProject == null) {
-                                    viewModel.showNotice("Vui lòng chọn hoặc nạp video trước khi chạy dịch thuật!")
+                                    viewModel.showNotice("Vui lòng chọn hoặc nạp video trước khi quét chữ!")
                                 } else {
-                                    viewModel.runSubtitleTranslationOnly()
+                                    viewModel.runStage2Extraction()
                                 }
                             },
                             colors = ButtonDefaults.buttonColors(
@@ -264,7 +255,7 @@ fun StudioMainScreen(
                                 modifier = Modifier.size(13.dp)
                             )
                             Spacer(modifier = Modifier.width(2.dp))
-                            Text("Dịch Phụ Đề", fontSize = 11.sp, fontWeight = FontWeight.Bold, maxLines = 1, softWrap = false)
+                            Text("Quét chữ AI", fontSize = 11.sp, fontWeight = FontWeight.Bold, maxLines = 1, softWrap = false)
                         }
 
                         // SINGLE UNIFIED EXPORT BUTTON AT TOP-RIGHT CORNER (Module 4 Requirement)
@@ -430,13 +421,14 @@ fun StudioMainScreen(
                         )
                     }
 
-                    // 2. Navigation Tabs (Masking, Subtitle Table, Voice Dubbing, Export)
+                    // 2. Navigation Tabs (Khoanh vùng, Bảng gốc, Duyệt dịch, Lồng tiếng AI, Xuất bản)
                     item {
                         val tabs = listOf(
-                            Triple("Che phụ đề", Icons.Default.Layers, 0),
-                            Triple("Bảng phụ đề (${state.segments.size})", Icons.Default.TableChart, 1),
-                            Triple("Lồng tiếng AI", Icons.Default.RecordVoiceOver, 2),
-                            Triple("Xuất bản", Icons.Default.Movie, 3)
+                            Triple("Khoanh vùng", Icons.Default.Layers, 0),
+                            Triple("Bảng gốc (${state.segments.size})", Icons.Default.TableChart, 1),
+                            Triple("Duyệt dịch", Icons.Default.Translate, 2),
+                            Triple("Lồng tiếng AI", Icons.Default.RecordVoiceOver, 3),
+                            Triple("Xuất bản", Icons.Default.Movie, 4)
                         )
 
                         ScrollableTabRow(
@@ -495,76 +487,93 @@ fun StudioMainScreen(
                     item {
                         when (state.selectedTab) {
                             0 -> {
-                                // Tab 0: Masking & Subtitle Visual Controls
-                                MaskControlsCard(
-                                    project = project,
-                                    onMaskConfigChange = { viewModel.updateMaskConfig(it) },
-                                    onSubtitleConfigChange = { viewModel.updateSubtitleConfig(it) }
-                                )
+                                // Tab 0: Stage 2 ROI Frame Selector + Mask Controls
+                                Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                                    SubtitleRoiFrameSelectorCard(
+                                        project = project,
+                                        roi = project.subtitleRoi,
+                                        isProcessing = state.isProcessing,
+                                        onRoiChange = { viewModel.updateSubtitleRoi(it) },
+                                        onStartExtraction = { viewModel.runStage2Extraction() }
+                                    )
+                                    MaskControlsCard(
+                                        project = project,
+                                        onMaskConfigChange = { viewModel.updateMaskConfig(it) },
+                                        onSubtitleConfigChange = { viewModel.updateSubtitleConfig(it) }
+                                    )
+                                }
                             }
                             1 -> {
-                                // Tab 1: Interactive Subtitle Editor Table (st.data_editor)
-                                SubtitleEditorTable(
+                                // Tab 1: Bảng kết quả Giai đoạn 2 (Mốc thời gian | Loại chữ | Chữ gốc)
+                                Stage2ExtractionTableCard(
                                     segments = state.segments,
                                     currentTimeMs = state.currentPlaybackTimeMs,
-                                    isRetranslatingAll = state.isRetranslatingAll,
-                                    retranslateProgress = state.retranslateProgress,
-                                    retranslateStatusMessage = state.retranslateStatusMessage,
-                                    isSubtitlesConfirmed = state.isSubtitlesConfirmed,
-                                    onConfirmSubtitles = { viewModel.confirmAndApproveAllSubtitles() },
-                                    onGoToDubbingTab = { viewModel.selectTab(2) },
-                                    onUpdateText = { id, text -> viewModel.updateSegmentText(id, text) },
-                                    onUpdateChineseText = { id, zh -> viewModel.updateSegmentChineseText(id, zh) },
-                                    onUpdateTiming = { id, start, end -> viewModel.updateSegmentTiming(id, start, end) },
-                                    onNudgeTiming = { id, dStart, dEnd -> viewModel.nudgeSegmentTiming(id, dStart, dEnd) },
-                                    onToggleApproval = { id -> viewModel.toggleSegmentApproval(id) },
-                                    onApproveAll = { viewModel.confirmAndApproveAllSubtitles() },
-                                    onRetranslateAll = { viewModel.runFullPipeline() },
-                                    onAddShortSegment = { viewModel.addShortSegment() },
-                                    onRetranslate = { seg -> viewModel.retranslateSegment(seg) },
-                                    onPreviewVoice = { seg -> viewModel.previewVoiceForSegment(seg) },
-                                    onDeleteSegment = { seg -> viewModel.deleteSegment(seg) },
-                                    onMergeWithNext = { id -> viewModel.mergeSegmentWithNext(id) },
-                                    onSplitSegment = { id -> viewModel.splitSegment(id) },
-                                    onAddNewSegment = { viewModel.addNewSegment() },
-                                    onInsertAtCurrentTime = { viewModel.insertSegmentAtCurrentTime() },
                                     onSeekTo = { timeMs -> viewModel.seekTo(timeMs) },
-                                    onImportSubtitleFile = { getSubtitleFileLauncher.launch("*/*") }
+                                    onUpdateOriginalText = { id, zh -> viewModel.updateSegmentChineseText(id, zh) },
+                                    onCycleTextType = { id, newType -> viewModel.updateSegmentTextType(id, newType) },
+                                    onDeleteSegment = { seg -> viewModel.deleteSegment(seg) },
+                                    onRescanClick = { viewModel.runStage2Extraction() },
+                                    onOpenRoiSelectorTab = { viewModel.selectTab(0) },
+                                    onStartStage3Translation = { viewModel.runStage3TranslationAndPrepareReview() }
                                 )
                             }
                             2 -> {
-                                // Tab 2: Voice Dubbing (Hoài Mỹ / Nam Minh) & Audio Ducking Mixer
-                                val approvedCount = remember(state.segments) {
-                                    val explicitApproved = state.segments.count { it.isApproved && it.vietnameseText.isNotBlank() }
-                                    if (explicitApproved > 0) explicitApproved else state.segments.count { it.vietnameseText.isNotBlank() }
-                                }
-                                VoiceSelectionCard(
-                                    dubbingConfig = project.dubbingConfig,
-                                    availableVoices = state.availableVoices,
-                                    isSubtitlesConfirmed = state.isSubtitlesConfirmed || approvedCount > 0,
-                                    approvedSegmentsCount = approvedCount,
-                                    isDubbingPlaying = state.isDubbingPlaying,
-                                    onStartDubbing = { viewModel.startAiVoiceDubbing() },
-                                    onStopDubbing = { viewModel.stopAiVoiceDubbing() },
-                                    onGoToSubtitleTab = { viewModel.selectTab(1) },
-                                    onSelectVoice = { viewModel.selectVoice(it) },
-                                    onDubbingConfigChange = { viewModel.updateDubbingConfig(it) },
-                                    onTestVoice = {
-                                        viewModel.previewVoiceForSegment(
-                                            state.segments.firstOrNull { it.isApproved && it.vietnameseText.isNotBlank() }
-                                                ?: state.segments.firstOrNull() ?: return@VoiceSelectionCard
-                                        )
+                                // Tab 2: Giai đoạn 3 - Màn hình Duyệt dịch (Thuật ngữ, Làm mềm, Rút gọn, Số liệu, Duyệt)
+                                Stage3ReviewCard(
+                                    segments = state.segments,
+                                    glossary = state.stage3Glossary,
+                                    currentTimeMs = state.currentPlaybackTimeMs,
+                                    onRunStage3Translation = { viewModel.runStage3TranslationAndPrepareReview() },
+                                    onGoToStage2Table = { viewModel.selectTab(1) },
+                                    onSeekTo = { timeMs -> viewModel.seekTo(timeMs) },
+                                    onUpdateVietnameseText = { id, vi -> viewModel.updateSegmentText(id, vi) },
+                                    onAutoWrapTwoLines = { id -> viewModel.autoWrapSegmentToTwoLines(id) },
+                                    onToggleRowApproval = { id -> viewModel.toggleSegmentApproval(id) },
+                                    onApproveAllRows = { viewModel.confirmAndApproveAllSubtitles() },
+                                    onProceedToVoiceStep = { viewModel.confirmAndApproveAllSubtitles() },
+                                    onAddGlossaryEntry = { orig, vi, cat ->
+                                        viewModel.addOrUpdateGlossaryEntry(orig, vi, cat)
                                     },
-                                    isDubbingGenerating = state.isDubbingGenerating,
-                                    dubbingGenerationProgress = state.dubbingGenerationProgress,
-                                    dubbingProgressInt = state.dubbingProgressInt,
-                                    dubbingStatusMessage = state.dubbingStatusMessage,
-                                    onGenerateDubbingFromSrt = { viewModel.runDubbingGenerationOnly() },
-                                    onImportSrt = { getSubtitleFileLauncher.launch("*/*") }
+                                    onRemoveGlossaryEntry = { orig -> viewModel.removeGlossaryEntry(orig) }
                                 )
                             }
                             3 -> {
-                                // Tab 3: Full Pipeline & Export (MP4, SRT, TXT)
+                                // Tab 3: Giai đoạn 4 - Tạo giọng đọc tiếng Việt bằng ElevenLabs (Mẫu -> Khóa giọng -> Chia đoạn 10-20s)
+                                val nonBlankCount = remember(state.segments) {
+                                    state.segments.count { it.vietnameseText.isNotBlank() }
+                                }
+                                val approvedCount = remember(state.segments) {
+                                    state.segments.count { it.isApproved && it.vietnameseText.isNotBlank() }
+                                }
+                                val fullyApproved = state.isSubtitlesConfirmed && nonBlankCount > 0 && approvedCount == nonBlankCount
+                                val hasElevenLabsKey = remember { ElevenLabsTtsEngine.resolveApiKey() != null }
+                                Stage4ElevenLabsVoiceCard(
+                                    isSubtitlesConfirmed = fullyApproved,
+                                    isApiKeyConfigured = hasElevenLabsKey,
+                                    preferences = state.voicePreferences,
+                                    samples = state.voiceSamples,
+                                    selectedSampleVoiceId = state.selectedSampleVoiceId,
+                                    isGeneratingSamples = state.isGeneratingVoiceSamples,
+                                    sampleStatusMessage = state.voiceSampleStatusMessage,
+                                    lockedVoiceSpec = state.lockedVoiceSpec,
+                                    chunks = state.voiceChunks,
+                                    isGeneratingChunks = state.isDubbingGenerating,
+                                    chunkGenerationProgress = state.dubbingGenerationProgress,
+                                    chunkGenerationStatus = state.dubbingStatusMessage,
+                                    playingAudioTag = state.playingAudioTag,
+                                    onGoToStage3Review = { viewModel.selectTab(2) },
+                                    onPreferencesChange = { viewModel.updateElevenLabsVoicePreferences(it) },
+                                    onGenerateSamples = { viewModel.generateThreeElevenLabsSamples() },
+                                    onSelectSample = { viewModel.selectElevenLabsVoiceSample(it) },
+                                    onPlayOrStopAudio = { tag, path -> viewModel.playOrStopStage4Audio(tag, path) },
+                                    onLockSelectedVoice = { viewModel.lockSelectedVoiceAndPlanChunks() },
+                                    onUnlockVoice = { viewModel.unlockElevenLabsVoice() },
+                                    onGenerateAllChunks = { viewModel.generateAllStage4VoiceChunks() },
+                                    onRegenerateChunk = { chunkIdx -> viewModel.regenerateSingleStage4Chunk(chunkIdx) }
+                                )
+                            }
+                            4 -> {
+                                // Tab 4: Giai đoạn 5 - Ghép MP4 dọc 1080x1920 & Xuất tải về
                                 ExportStudioCard(
                                     project = project,
                                     segments = state.segments,
@@ -583,7 +592,11 @@ fun StudioMainScreen(
                                     onRunFullPipeline = { viewModel.runFullPipeline() },
                                     onExportSrt = { viewModel.exportSrtOnly() },
                                     onExportTranscript = { viewModel.exportTranscriptOnly() },
-                                    batteryInfo = state.batteryInfo
+                                    batteryInfo = state.batteryInfo,
+                                    isSubtitlesConfirmed = state.isSubtitlesConfirmed,
+                                    lockedVoiceSpec = state.lockedVoiceSpec,
+                                    voiceChunks = state.voiceChunks,
+                                    onGoToStep = { tabIdx -> viewModel.selectTab(tabIdx) }
                                 )
                             }
                         }
@@ -630,14 +643,14 @@ fun StudioMainScreen(
                             }
 
                             Text(
-                                text = "Hệ thống XT Thoáng AI",
+                                text = "Rexth",
                                 color = Color.White,
-                                fontSize = 17.sp,
+                                fontSize = 20.sp,
                                 fontWeight = FontWeight.Bold
                             )
 
                             Text(
-                                text = "Hệ thống đã sẵn sàng cho phiên làm việc mới. Vui lòng thêm video từ thiết bị của bạn để bắt đầu.",
+                                text = "Dịch video tiếng Trung sang tiếng Việt nhanh gọn. Chọn tệp video MP4 từ điện thoại của bạn để bắt đầu.",
                                 color = Color.White.copy(alpha = 0.72f),
                                 fontSize = 13.sp,
                                 textAlign = androidx.compose.ui.text.style.TextAlign.Center,
@@ -647,7 +660,15 @@ fun StudioMainScreen(
                             Spacer(modifier = Modifier.height(6.dp))
 
                             Button(
-                                onClick = { showSamplePicker = true },
+                                onClick = {
+                                    try {
+                                        getContentVideoLauncher.launch("video/mp4")
+                                    } catch (e: Exception) {
+                                        pickVisualMediaLauncher.launch(
+                                            PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.VideoOnly)
+                                        )
+                                    }
+                                },
                                 colors = ButtonDefaults.buttonColors(
                                     containerColor = StudioCyan,
                                     contentColor = StudioBgDark
@@ -655,12 +676,29 @@ fun StudioMainScreen(
                                 shape = RoundedCornerShape(12.dp),
                                 modifier = Modifier
                                     .fillMaxWidth()
+                                    .height(50.dp)
+                                    .testTag("welcome_upload_mp4_button")
+                            ) {
+                                Icon(Icons.Default.UploadFile, contentDescription = null, modifier = Modifier.size(20.dp))
+                                Spacer(Modifier.width(8.dp))
+                                Text("Tải lên video MP4", fontSize = 15.sp, fontWeight = FontWeight.Bold)
+                            }
+
+                            OutlinedButton(
+                                onClick = { showSamplePicker = true },
+                                colors = ButtonDefaults.outlinedButtonColors(
+                                    contentColor = Color.White
+                                ),
+                                border = androidx.compose.foundation.BorderStroke(1.dp, StudioBorder),
+                                shape = RoundedCornerShape(12.dp),
+                                modifier = Modifier
+                                    .fillMaxWidth()
                                     .height(48.dp)
                                     .testTag("welcome_add_video_button")
                             ) {
-                                Icon(Icons.Default.Add, contentDescription = null, modifier = Modifier.size(18.dp))
+                                Icon(Icons.Default.VideoLibrary, contentDescription = null, modifier = Modifier.size(18.dp))
                                 Spacer(Modifier.width(6.dp))
-                                Text("+ Chọn hoặc Tải Video", fontSize = 14.sp, fontWeight = FontWeight.Bold)
+                                Text("Video đã lưu hoặc nhập link", fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
                             }
 
                             // Nút "💬 Liên hệ ADMIN": Mở trực tiếp trang Facebook (ưu tiên ứng dụng Facebook, fallback trình duyệt)
@@ -704,7 +742,6 @@ fun StudioMainScreen(
 
     // Module 1 & Global: Error Alert Dialog (Displays popup when translation or any process fails)
     if (state.errorAlertMessage != null) {
-        val isApiKeyError = state.errorAlertTitle?.contains("API Key", ignoreCase = true) == true
         AlertDialog(
             onDismissRequest = { viewModel.clearErrorAlert() },
             title = {
@@ -725,159 +762,14 @@ fun StudioMainScreen(
             },
             confirmButton = {
                 Button(
-                    onClick = {
-                        viewModel.clearErrorAlert()
-                        if (isApiKeyError) {
-                            viewModel.openApiKeyDialog()
-                        }
-                    },
+                    onClick = { viewModel.clearErrorAlert() },
                     colors = ButtonDefaults.buttonColors(
                         containerColor = StudioCyan,
                         contentColor = StudioBgDark
                     ),
                     shape = RoundedCornerShape(8.dp)
                 ) {
-                    Text(if (isApiKeyError) "Nhập API Key" else "Đóng", fontWeight = FontWeight.Bold)
-                }
-            },
-            dismissButton = if (isApiKeyError) {
-                {
-                    TextButton(onClick = { viewModel.clearErrorAlert() }) {
-                        Text("Hủy", color = Color.White.copy(alpha = 0.6f))
-                    }
-                }
-            } else null,
-            containerColor = StudioSurfaceCard,
-            shape = RoundedCornerShape(16.dp)
-        )
-    }
-
-    // Module 1: API Key Configuration Dialog
-    if (state.showApiKeyDialog) {
-        var tempApiKey by remember(state.userApiKey) { mutableStateOf(state.userApiKey) }
-        AlertDialog(
-            onDismissRequest = { viewModel.closeApiKeyDialog() },
-            title = {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    Icon(Icons.Default.Key, contentDescription = null, tint = StudioCyan, modifier = Modifier.size(20.dp))
-                    Text("Cài đặt Gemini API Key", fontWeight = FontWeight.Bold, color = Color.White, fontSize = 16.sp)
-                }
-            },
-            text = {
-                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    Text(
-                        text = "Firebase AI Logic (Gemini 3.8 Flash) đã được tích hợp sẵn và hoạt động tự động mà KHÔNG cần nhập API Key. Bạn vẫn có thể nhập thêm Google Gemini API Key cá nhân (tuỳ chọn, mỗi dòng một key) làm nguồn dự phòng Round-Robin nếu muốn.",
-                        color = Color.White.copy(alpha = 0.8f),
-                        fontSize = 12.sp,
-                        lineHeight = 17.sp
-                    )
-                    OutlinedTextField(
-                        value = tempApiKey,
-                        onValueChange = { tempApiKey = it },
-                        placeholder = { Text("Dán 1 hoặc nhiều API Key (AIzaSy...)\nMỗi key 1 dòng hoặc cách nhau bằng dấu phẩy", fontSize = 11.sp, color = Color.White.copy(alpha = 0.4f)) },
-                        singleLine = false,
-                        maxLines = 5,
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .testTag("api_key_input"),
-                        colors = OutlinedTextFieldDefaults.colors(
-                            focusedTextColor = Color.White,
-                            unfocusedTextColor = Color.White,
-                            focusedBorderColor = StudioCyan,
-                            unfocusedBorderColor = StudioBorder
-                        )
-                    )
-
-                    // Trạng thái kiểm tra kết nối
-                    if (state.isTestingApiKey) {
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .background(StudioBgDark.copy(alpha = 0.6f), RoundedCornerShape(8.dp))
-                                .padding(8.dp)
-                        ) {
-                            CircularProgressIndicator(
-                                modifier = Modifier.size(16.dp),
-                                color = StudioCyan,
-                                strokeWidth = 2.dp
-                            )
-                            Text(
-                                text = state.apiKeyValidationMessage ?: "Đang kiểm tra kết nối với Google AI Studio...",
-                                color = StudioCyan,
-                                fontSize = 11.sp
-                            )
-                        }
-                    } else if (state.apiKeyValidationMessage != null) {
-                        val isOk = state.isApiKeyValid == true
-                        val bg = if (isOk) StudioGreen.copy(alpha = 0.15f) else Color(0xFFFF5252).copy(alpha = 0.15f)
-                        val txtColor = if (isOk) StudioGreen else Color(0xFFFF8A80)
-                        Surface(
-                            shape = RoundedCornerShape(8.dp),
-                            color = bg,
-                            modifier = Modifier.fillMaxWidth()
-                        ) {
-                            Text(
-                                text = state.apiKeyValidationMessage ?: "",
-                                color = txtColor,
-                                fontSize = 11.sp,
-                                modifier = Modifier.padding(8.dp),
-                                lineHeight = 15.sp
-                            )
-                        }
-                    }
-
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        OutlinedButton(
-                            onClick = { viewModel.testApiKey(tempApiKey) },
-                            enabled = !state.isTestingApiKey && tempApiKey.isNotBlank(),
-                            shape = RoundedCornerShape(8.dp),
-                            modifier = Modifier.testTag("test_api_key_button")
-                        ) {
-                            Icon(Icons.Default.AutoAwesome, contentDescription = null, modifier = Modifier.size(14.dp), tint = StudioCyan)
-                            Spacer(Modifier.width(4.dp))
-                            Text("Test kết nối", fontSize = 11.sp, color = StudioCyan)
-                        }
-
-                        if (state.userApiKey.isNotBlank()) {
-                            TextButton(
-                                onClick = {
-                                    tempApiKey = ""
-                                    viewModel.clearApiKey()
-                                },
-                                shape = RoundedCornerShape(8.dp)
-                            ) {
-                                Text("Xoá Key", fontSize = 11.sp, color = Color(0xFFFF8A80))
-                            }
-                        }
-                    }
-                }
-            },
-            confirmButton = {
-                Button(
-                    onClick = { viewModel.saveApiKey(tempApiKey) },
-                    enabled = !state.isTestingApiKey,
-                    colors = ButtonDefaults.buttonColors(
-                        containerColor = StudioCyan,
-                        contentColor = StudioBgDark
-                    ),
-                    shape = RoundedCornerShape(8.dp),
-                    modifier = Modifier.testTag("save_api_key_button")
-                ) {
-                    Text(if (state.isTestingApiKey) "Đang lưu..." else "Lưu & Kích hoạt", fontWeight = FontWeight.Bold)
-                }
-            },
-            dismissButton = {
-                TextButton(onClick = { viewModel.closeApiKeyDialog() }) {
-                    Text("Đóng", color = Color.White.copy(alpha = 0.7f))
+                    Text("Đóng", fontWeight = FontWeight.Bold)
                 }
             },
             containerColor = StudioSurfaceCard,
@@ -908,7 +800,7 @@ fun StudioMainScreen(
                         lineHeight = 19.sp
                     )
                     Text(
-                        text = "Video hoàn chỉnh đã được lưu vào Bộ sưu tập và thư mục Download/XThoang_AI của máy. Toàn bộ phụ đề hiện tại và bộ nhớ đệm đã được tự động dọn sạch cho lần làm việc mới.",
+                        text = "Video hoàn chỉnh đã được lưu vào Bộ sưu tập và thư mục Download/Rexth của máy. Toàn bộ phụ đề hiện tại và bộ nhớ đệm đã được tự động dọn sạch cho lần làm việc mới.",
                         color = StudioCyan,
                         fontSize = 11.sp,
                         lineHeight = 16.sp
@@ -941,6 +833,10 @@ fun StudioMainScreen(
             logs = state.processingLogs,
             onDismiss = { viewModel.dismissProcessingDialog() },
             onCancel = { viewModel.cancelProcessing() },
+            title = state.processingTitle,
+            subtitle = state.processingSubtitle,
+            step1Label = state.processingStep1Label,
+            step2Label = state.processingStep2Label,
             batteryInfo = state.batteryInfo
         )
     }
@@ -961,7 +857,6 @@ fun StudioMainScreen(
                 }
             },
             onImportUrl = { url, title -> viewModel.importVideoFromUrl(url, title, context) },
-            onCreateManualProject = { title, dur, isVert -> viewModel.createManualProject(title, dur, isVert) },
             onDeleteProject = { viewModel.deleteProject(it) },
             onDismiss = { showSamplePicker = false }
         )

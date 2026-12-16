@@ -27,6 +27,193 @@ object AudioExtractorHelper {
         val hasSpeechCandidate: Boolean
     )
 
+    data class AudioChunkFile(
+        val index: Int,
+        val startTimeMs: Long,
+        val endTimeMs: Long,
+        val file: File
+    )
+
+    data class ChunkedAudioExtraction(
+        val hasAudioTrack: Boolean,
+        val chunks: List<AudioChunkFile>,
+        val durationMs: Long
+    )
+
+    /**
+     * Chia thời lượng video thành các đoạn âm thanh ngắn (mặc định 25 giây/đoạn)
+     * để tránh quá tải bộ nhớ và đảm bảo vượt qua giới hạn dung lượng mỗi lượt AI.
+     */
+    fun computeAudioChunkRanges(durationMs: Long, chunkDurationMs: Long = 25_000L): List<LongRange> {
+        val safeDuration = durationMs.coerceAtLeast(1000L)
+        val safeChunk = chunkDurationMs.coerceAtLeast(5_000L)
+        val ranges = mutableListOf<LongRange>()
+        var start = 0L
+        while (start < safeDuration) {
+            val end = (start + safeChunk).coerceAtMost(safeDuration)
+            ranges.add(start..end)
+            start = end
+        }
+        return ranges
+    }
+
+    /**
+     * Bóc tách luồng âm thanh thành từng đoạn M4A ngắn (<= 25 giây).
+     * Nếu video không có audio track, trả về hasAudioTrack = false thay vì làm hỏng quy trình đọc chữ trên hình.
+     */
+    @SuppressLint("WrongConstant")
+    suspend fun extractAudioChunksFromVideo(
+        context: Context,
+        videoFile: File,
+        chunkDurationMs: Long = 25_000L
+    ): Result<ChunkedAudioExtraction> = withContext(Dispatchers.IO) {
+        if (!videoFile.exists() || videoFile.length() < 1000) {
+            return@withContext Result.failure(
+                IllegalStateException("Tệp video không tồn tại hoặc quá nhỏ: ${videoFile.absolutePath}")
+            )
+        }
+
+        var extractor: MediaExtractor? = null
+        val createdChunks = mutableListOf<AudioChunkFile>()
+        var completed = false
+
+        try {
+            extractor = MediaExtractor()
+            extractor.setDataSource(videoFile.absolutePath)
+
+            var audioTrackIndex = -1
+            var audioFormat: MediaFormat? = null
+            var maxDurationUs = 0L
+
+            for (i in 0 until extractor.trackCount) {
+                val format = extractor.getTrackFormat(i)
+                val mime = format.getString(MediaFormat.KEY_MIME) ?: ""
+                if (format.containsKey(MediaFormat.KEY_DURATION)) {
+                    maxDurationUs = maxOf(maxDurationUs, format.getLong(MediaFormat.KEY_DURATION))
+                }
+                if (mime.startsWith("audio/") && audioTrackIndex == -1) {
+                    audioTrackIndex = i
+                    audioFormat = format
+                }
+            }
+
+            if (audioTrackIndex == -1 || audioFormat == null) {
+                Log.w(TAG, "Video không có luồng âm thanh, chỉ chạy đọc chữ trên hình.")
+                completed = true
+                return@withContext Result.success(
+                    ChunkedAudioExtraction(
+                        hasAudioTrack = false,
+                        chunks = emptyList(),
+                        durationMs = (maxDurationUs / 1000L).coerceAtLeast(0L)
+                    )
+                )
+            }
+
+            val audioDurationMs = if (audioFormat.containsKey(MediaFormat.KEY_DURATION)) {
+                (audioFormat.getLong(MediaFormat.KEY_DURATION) / 1000L).coerceAtLeast(1000L)
+            } else {
+                (maxDurationUs / 1000L).coerceAtLeast(1000L)
+            }
+
+            val chunkDir = File(context.cacheDir, "extracted_audio_chunks_${System.currentTimeMillis()}").apply {
+                mkdirs()
+            }
+
+            extractor.selectTrack(audioTrackIndex)
+            val safeChunkUs = chunkDurationMs.coerceAtLeast(5_000L) * 1000L
+            val buffer = ByteBuffer.allocate(512 * 1024)
+            val bufferInfo = MediaCodec.BufferInfo()
+
+            var currentChunkIdx = 0
+            var currentChunkStartUs = 0L
+            var muxer: MediaMuxer? = null
+            var muxerTrack = -1
+            var currentFile: File? = null
+            var currentChunkSamples = 0
+
+            fun closeCurrentMuxer(endTimeUs: Long) {
+                val activeMuxer = muxer
+                val activeFile = currentFile
+                muxer = null
+                currentFile = null
+                if (activeMuxer != null) {
+                    try {
+                        if (currentChunkSamples > 0) {
+                            activeMuxer.stop()
+                        }
+                    } catch (e: Exception) {
+                        Log.w(TAG, "Muxer stop warning on chunk $currentChunkIdx: ${e.message}")
+                    } finally {
+                        try { activeMuxer.release() } catch (_: Exception) {}
+                    }
+                    if (activeFile != null && activeFile.exists() && activeFile.length() > 1024 && currentChunkSamples > 0) {
+                        createdChunks.add(
+                            AudioChunkFile(
+                                index = currentChunkIdx,
+                                startTimeMs = currentChunkStartUs / 1000L,
+                                endTimeMs = (endTimeUs / 1000L).coerceAtLeast(currentChunkStartUs / 1000L + 500L),
+                                file = activeFile
+                            )
+                        )
+                    } else {
+                        activeFile?.delete()
+                    }
+                    currentChunkIdx++
+                    currentChunkSamples = 0
+                }
+            }
+
+            while (true) {
+                val sampleSize = extractor.readSampleData(buffer, 0)
+                if (sampleSize < 0) {
+                    closeCurrentMuxer(audioDurationMs * 1000L)
+                    break
+                }
+
+                val sampleTimeUs = extractor.sampleTime.coerceAtLeast(0L)
+                if (muxer == null || (sampleTimeUs - currentChunkStartUs) >= safeChunkUs) {
+                    if (muxer != null) {
+                        closeCurrentMuxer(sampleTimeUs)
+                        currentChunkStartUs = sampleTimeUs
+                    } else {
+                        currentChunkStartUs = 0L
+                    }
+                    val chunkFile = File(chunkDir, "chunk_${currentChunkIdx}.m4a")
+                    currentFile = chunkFile
+                    muxer = MediaMuxer(chunkFile.absolutePath, MediaMuxer.OutputFormat.MUXER_OUTPUT_MPEG_4).apply {
+                        muxerTrack = addTrack(audioFormat)
+                        start()
+                    }
+                }
+
+                bufferInfo.offset = 0
+                bufferInfo.size = sampleSize
+                bufferInfo.presentationTimeUs = (sampleTimeUs - currentChunkStartUs).coerceAtLeast(0L)
+                bufferInfo.flags = extractor.sampleFlags
+                muxer?.writeSampleData(muxerTrack, buffer, bufferInfo)
+                currentChunkSamples++
+                extractor.advance()
+            }
+
+            completed = true
+            Result.success(
+                ChunkedAudioExtraction(
+                    hasAudioTrack = true,
+                    chunks = createdChunks,
+                    durationMs = audioDurationMs
+                )
+            )
+        } catch (e: Exception) {
+            Log.e(TAG, "Lỗi chia đoạn âm thanh: ${e.message}", e)
+            Result.failure(IllegalStateException("Lỗi chia đoạn âm thanh: ${e.localizedMessage ?: e.message}", e))
+        } finally {
+            try { extractor?.release() } catch (_: Exception) {}
+            if (!completed) {
+                createdChunks.forEach { it.file.delete() }
+            }
+        }
+    }
+
     /**
      * Bóc tách luồng âm thanh từ tệp video MP4/MOV/MKV thành tệp Audio M4A/AAC chuẩn.
      * Sử dụng @SuppressLint("WrongConstant") cho cờ bufferInfo và dọn dẹp file tạm khi lỗi.

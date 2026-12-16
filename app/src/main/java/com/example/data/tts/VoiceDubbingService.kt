@@ -2,6 +2,8 @@ package com.example.data.tts
 
 import android.content.Context
 import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
 import android.speech.tts.TextToSpeech
 import android.speech.tts.UtteranceProgressListener
 import android.util.Log
@@ -33,7 +35,17 @@ class VoiceDubbingService(private val context: Context) {
 
     var onDuckingChange: ((isDucking: Boolean) -> Unit)? = null
 
+    private var ttsInitStarted = false
+
     init {
+        Handler(Looper.getMainLooper()).post {
+            ensureTtsInitStarted()
+        }
+    }
+
+    private fun ensureTtsInitStarted() {
+        if (ttsInitStarted) return
+        ttsInitStarted = true
         initTts()
     }
 
@@ -241,6 +253,7 @@ class VoiceDubbingService(private val context: Context) {
     ) {
         val sanitized = TranslationService.sanitizeForTts(text)
         if (sanitized.isBlank()) return
+        ensureTtsInitStarted()
 
         val neuralVoice = NeuralVoice.fromId(config.voiceId)
         CoroutineScope(Dispatchers.Main).launch {
@@ -391,6 +404,7 @@ class VoiceDubbingService(private val context: Context) {
         }
 
         // Wait for TTS engine to initialize if still starting
+        ensureTtsInitStarted()
         var waitInit = 0
         while (!isInitialized && !ttsInitFailed && waitInit < 3000) {
             delay(100)

@@ -136,7 +136,7 @@ object TranslationService {
         if (directMatch != null) {
             return@withContext TranslationResult(
                 vietnameseText = directMatch,
-                engineUsed = "Từ điển XThoáng AI (100%)",
+                engineUsed = "Từ điển Rexth (100%)",
                 isSuccess = true
             )
         }
@@ -147,7 +147,7 @@ object TranslationService {
         var engineUsed = ""
         val tierErrors = mutableListOf<String>()
 
-        // PASS 1A: Firebase AI Logic (gemini-3.8-flash) - hoạt động trực tiếp không cần API Key
+        // PASS 1A: Firebase AI Logic (gemini-4-hydrogen -> gemini-3.5-flash-lite)
         val firebaseResult = FirebaseGeminiService.translateSingleLine(
             chineseText = trimmed,
             videoTitle = videoTitle,
@@ -157,7 +157,7 @@ object TranslationService {
             val sanitized = TranslationRepository.sanitizeTranslatedSubtitles(rawText)
             if (sanitized.isNotBlank()) {
                 currentTranslation = sanitized
-                engineUsed = "XThoáng AI (Firebase AI Logic - Gemini 3.8 Flash)"
+                engineUsed = "Rexth (Firebase AI Logic)"
             } else {
                 tierErrors.add("Firebase AI trả về nội dung rỗng")
             }
@@ -167,7 +167,7 @@ object TranslationService {
             tierErrors.add("Firebase AI: $msg")
         }
 
-        // PASS 1B: Fallback sang key cá nhân nếu người dùng có cấu hình thêm
+        // PASS 1B: Fallback sang key cá nhân nếu đã cấu hình trong hệ thống
         if (currentTranslation.isNullOrBlank() && effectiveKeys.isNotEmpty()) {
             try {
                 val geminiResult = tryTranslateWithGemini(
@@ -179,51 +179,29 @@ object TranslationService {
                 )
                 if (!geminiResult.isNullOrBlank()) {
                     currentTranslation = geminiResult
-                    engineUsed = "XThoáng AI (Gemini 3.8 Flash)"
+                    engineUsed = "Rexth (Gemini AI)"
                 } else {
-                    tierErrors.add("Key cá nhân Gemini không trả về kết quả")
+                    tierErrors.add("Key Gemini không trả về kết quả")
                 }
             } catch (e: kotlinx.coroutines.CancellationException) {
                 throw e
             } catch (e: Exception) {
-                val msg = e.localizedMessage ?: e.message ?: "Lỗi key cá nhân"
-                Log.w(TAG, "Custom Gemini key failed: $msg, falling back to Google Clients5...")
+                val msg = e.localizedMessage ?: e.message ?: "Lỗi kết nối Gemini"
+                Log.w(TAG, "Custom Gemini key failed: $msg, falling back to MyMemory...")
                 tierErrors.add("Key Gemini: $msg")
             }
         }
 
-        // Tầng 2: Google Clients5 Direct (nguồn dự phòng thật)
+        // Tầng 2: MyMemory Translation API dự phòng
         if (currentTranslation.isNullOrBlank()) {
-            val clients5Result = retryWithBackoff(maxRetries = 2) {
-                tryTranslateGoogleClients5(trimmed)
+            val myMemoryResult = retryWithBackoff(maxRetries = 2) {
+                tryTranslateMyMemory(trimmed)
             }
-            if (!clients5Result.isNullOrBlank()) {
-                currentTranslation = clients5Result
-                engineUsed = "Google Neural Direct"
-            } else {
-                tierErrors.add("Google Clients5 thất bại")
-            }
-        }
-
-        // Tầng 3: MyMemory Translation API dự phòng thật
-        if (currentTranslation.isNullOrBlank()) {
-            val myMemoryResult = tryTranslateMyMemory(trimmed)
             if (!myMemoryResult.isNullOrBlank()) {
                 currentTranslation = myMemoryResult
                 engineUsed = "MyMemory Engine"
             } else {
                 tierErrors.add("MyMemory thất bại")
-            }
-        }
-
-        // Tầng 4: Google GTX Direct dự phòng thật
-        if (currentTranslation.isNullOrBlank()) {
-            val gtxResult = tryTranslateGoogleGtx(trimmed)
-            if (!gtxResult.isNullOrBlank()) {
-                currentTranslation = gtxResult
-                engineUsed = "Google GTX Direct"
-            } else {
-                tierErrors.add("Google GTX thất bại")
             }
         }
 
@@ -396,39 +374,6 @@ object TranslationService {
         return translated
     }
 
-    private fun tryTranslateGoogleClients5(chineseText: String): String? {
-        return try {
-            val encoded = URLEncoder.encode(chineseText, "UTF-8")
-            val url = "https://clients5.google.com/translate_a/t?client=dict-chrome-ex&sl=zh-CN&tl=vi&q=$encoded"
-            val request = Request.Builder()
-                .url(url)
-                .header("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36")
-                .get()
-                .build()
-
-            httpClient.newCall(request).execute().use { response ->
-                if (!response.isSuccessful) return null
-                val bodyStr = response.body?.string() ?: return null
-                val array = JSONArray(bodyStr)
-                if (array.length() > 0) {
-                    val sb = StringBuilder()
-                    for (i in 0 until array.length()) {
-                        val item = array.optString(i, "").trim()
-                        if (item.isNotBlank()) {
-                            if (sb.isNotEmpty()) sb.append(" ")
-                            sb.append(item)
-                        }
-                    }
-                    val res = sb.toString().trim()
-                    if (res.isNotBlank()) res else null
-                } else null
-            }
-        } catch (e: Exception) {
-            Log.w(TAG, "Clients5 Translation exception: ${e.message}")
-            null
-        }
-    }
-
     private fun tryTranslateMyMemory(chineseText: String): String? {
         return try {
             val encoded = URLEncoder.encode(chineseText, "UTF-8")
@@ -455,44 +400,6 @@ object TranslationService {
         }
     }
 
-    private fun tryTranslateGoogleGtx(chineseText: String): String? {
-        return try {
-            val encoded = URLEncoder.encode(chineseText, "UTF-8")
-            val url = "https://translate.googleapis.com/translate_a/single?client=gtx&sl=zh-CN&tl=vi&dt=t&q=$encoded"
-            val request = Request.Builder()
-                .url(url)
-                .header("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64)")
-                .get()
-                .build()
-
-            httpClient.newCall(request).execute().use { response ->
-                if (!response.isSuccessful) return null
-                val bodyStr = response.body?.string() ?: return null
-                if (bodyStr.startsWith("<")) return null // HTML block page
-                parseGtxJson(bodyStr)
-            }
-        } catch (e: Exception) {
-            Log.w(TAG, "GTX Translation exception: ${e.message}")
-            null
-        }
-    }
-
-    private fun parseGtxJson(jsonStr: String): String? {
-        return try {
-            val root = JSONArray(jsonStr)
-            val sentences = root.getJSONArray(0)
-            val sb = StringBuilder()
-            for (i in 0 until sentences.length()) {
-                val item = sentences.getJSONArray(i)
-                sb.append(item.getString(0))
-            }
-            sb.toString().trim()
-        } catch (e: Exception) {
-            Log.w(TAG, "Error parsing GTX JSON: ${e.message}")
-            null
-        }
-    }
-
     private fun tryTranslateWithGemini(
         chineseText: String,
         apiKey: String,
@@ -503,10 +410,10 @@ object TranslationService {
         val keysToTry = if (allCandidateKeys.isNotEmpty()) allCandidateKeys else listOf(apiKey)
         
         for ((idx, currentKey) in keysToTry.withIndex()) {
-            val url = "https://generativelanguage.googleapis.com/v1beta/models/gemini-3.8-flash:generateContent?key=$currentKey"
+            val url = "https://generativelanguage.googleapis.com/v1beta/models/gemini-4-hydrogen:generateContent?key=$currentKey"
 
             val prompt = """
-                Bạn là chuyên gia dịch thuật và lồng tiếng video ngắn Douyin/TikTok sang Tiếng Việt cho hệ thống XThoáng AI.
+                Bạn là chuyên gia dịch thuật và lồng tiếng video ngắn Douyin/TikTok sang Tiếng Việt cho hệ thống Rexth.
                 
                 [Thông tin ngữ cảnh video]
                 - Tiêu đề video: ${if (videoTitle.isNotBlank()) videoTitle else "Video ngắn Douyin/TikTok"}
@@ -750,7 +657,7 @@ object TranslationService {
         val base64Audio = android.util.Base64.encodeToString(audioBytes, android.util.Base64.NO_WRAP)
 
         val prompt = """
-            Bạn là chuyên gia bóc tách lời thoại và phiên dịch video ngắn Douyin/TikTok sang Tiếng Việt cho hệ thống XThoáng AI.
+            Bạn là chuyên gia bóc tách lời thoại và phiên dịch video ngắn Douyin/TikTok sang Tiếng Việt cho hệ thống Rexth.
             Hãy lắng nghe thật kỹ tệp âm thanh này và bóc tách TOÀN BỘ lời thoại tiếng Trung thành các phân đoạn phụ đề có mốc thời gian chính xác, đồng thời dịch sang Tiếng Việt chuẩn văn phong lồng tiếng (tự nhiên, biểu cảm, đúng nhịp).
             Tiêu đề video: ${if (videoTitle.isNotBlank()) videoTitle else "Video ngắn Douyin/TikTok"}
 
@@ -791,7 +698,7 @@ object TranslationService {
         }
 
         for ((idx, currentKey) in effectiveKeys.withIndex()) {
-            val url = "https://generativelanguage.googleapis.com/v1beta/models/gemini-3.8-flash:generateContent?key=$currentKey"
+            val url = "https://generativelanguage.googleapis.com/v1beta/models/gemini-4-hydrogen:generateContent?key=$currentKey"
             val request = Request.Builder()
                 .url(url)
                 .post(jsonBody.toString().toRequestBody("application/json; charset=utf-8".toMediaType()))
@@ -882,7 +789,7 @@ object TranslationService {
         }
 
         val prompt = """
-            Bạn là chuyên gia dịch thuật và lồng tiếng video ngắn Douyin/TikTok sang Tiếng Việt cho hệ thống XT Thoáng AI.
+            Bạn là chuyên gia dịch thuật và lồng tiếng video ngắn Douyin/TikTok sang Tiếng Việt cho hệ thống Rexth.
             
             [Ngữ cảnh video]
             - Tiêu đề: ${if (videoTitle.isNotBlank()) videoTitle else "Video ngắn Douyin/TikTok"}
@@ -919,7 +826,7 @@ object TranslationService {
         }
 
         for ((idx, currentKey) in keysToTry.withIndex()) {
-            val url = "https://generativelanguage.googleapis.com/v1beta/models/gemini-3.8-flash:generateContent?key=$currentKey"
+            val url = "https://generativelanguage.googleapis.com/v1beta/models/gemini-4-hydrogen:generateContent?key=$currentKey"
             val request = Request.Builder()
                 .url(url)
                 .post(jsonBody.toString().toRequestBody("application/json; charset=utf-8".toMediaType()))

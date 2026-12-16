@@ -350,36 +350,6 @@ object VideoImportService {
         extractAndBuildProject(context, targetFile, null, onProgress, extractedTitle)
     }
 
-    /**
-     * Create a manual project with custom duration
-     */
-    fun createManualProject(
-        title: String,
-        durationSeconds: Int,
-        isVertical: Boolean
-    ): ImportedVideoResult {
-        val durationMs = durationSeconds * 1000L
-        val aspectRatio = if (isVertical) AspectRatio.VERTICAL_9_16 else AspectRatio.HORIZONTAL_16_9
-        val projectId = "custom_${System.currentTimeMillis()}"
-
-        val project = VideoProject(
-            id = projectId,
-            title = title.ifBlank { "Dự án Dịch Mới" },
-            videoUri = "simulated://custom/$projectId",
-            durationMs = durationMs,
-            aspectRatio = aspectRatio,
-            maskConfig = MaskConfig(
-                yPercent = aspectRatio.defaultMaskY,
-                widthPercent = if (isVertical) 92f else 88f,
-                heightPercent = if (isVertical) 9f else 8f
-            ),
-            isSample = false
-        )
-
-        val segments = emptyList<SubtitleSegment>()
-        return ImportedVideoResult(project, segments)
-    }
-
     private fun extractAndBuildProject(
         context: Context,
         file: File,

@@ -17,12 +17,14 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.AutoAwesome
+import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.CleaningServices
 import androidx.compose.material.icons.filled.Description
 import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.Movie
 import androidx.compose.material.icons.filled.Share
 import androidx.compose.material.icons.filled.Subtitles
+import androidx.compose.material.icons.filled.Warning
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
@@ -32,6 +34,7 @@ import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Brush
@@ -43,6 +46,9 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.content.FileProvider
 import com.aistudio.dubstudio.vmqxrt.model.SubtitleSegment
+import com.aistudio.dubstudio.vmqxrt.tts.LockedVoiceSpec
+import com.aistudio.dubstudio.vmqxrt.tts.VoiceScriptChunk
+import com.aistudio.dubstudio.vmqxrt.video.Stage5ExportHelper
 import com.example.data.model.VideoProject
 import com.example.data.video.FFmpegOptions
 import com.example.ui.theme.StudioAmber
@@ -76,15 +82,85 @@ fun ExportStudioCard(
     onExportSrt: () -> Unit,
     onExportTranscript: () -> Unit,
     batteryInfo: com.example.util.BatteryInfo = com.example.util.BatteryInfo(),
+    isSubtitlesConfirmed: Boolean = true,
+    lockedVoiceSpec: LockedVoiceSpec = LockedVoiceSpec(),
+    voiceChunks: List<VoiceScriptChunk> = emptyList(),
+    verifyAudioFilesOnDisk: Boolean = true,
+    onGoToStep: (Int) -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
+    val readinessReport = remember(
+        project,
+        segments,
+        isSubtitlesConfirmed,
+        lockedVoiceSpec,
+        voiceChunks,
+        verifyAudioFilesOnDisk
+    ) {
+        Stage5ExportHelper.evaluateReadiness(
+            project = project,
+            segments = segments,
+            isSubtitlesConfirmed = isSubtitlesConfirmed,
+            lockedVoiceSpec = lockedVoiceSpec,
+            voiceChunks = voiceChunks,
+            verifyAudioFilesOnDisk = verifyAudioFilesOnDisk
+        )
+    }
 
     Column(
-        modifier = modifier.fillMaxWidth(),
+        modifier = modifier
+            .fillMaxWidth()
+            .testTag("stage5_export_container"),
         verticalArrangement = Arrangement.spacedBy(14.dp)
     ) {
-        // 1. DEDICATED FINAL EXPORT BUTTON COMPONENT (Triggers FFmpeg process & handles downloads)
+        // Checklist tổng hợp đầu vào cho Giai đoạn 5
+        Card(
+            modifier = Modifier
+                .fillMaxWidth()
+                .testTag("stage5_checklist_card"),
+            shape = RoundedCornerShape(14.dp),
+            colors = CardDefaults.cardColors(containerColor = StudioSurfaceCard),
+            border = androidx.compose.foundation.BorderStroke(
+                width = 1.dp,
+                color = if (readinessReport.isReady) StudioGreen.copy(alpha = 0.55f) else StudioAmber.copy(alpha = 0.55f)
+            )
+        ) {
+            Column(
+                modifier = Modifier.padding(12.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                Text(
+                    text = "Kiểm tra trước khi ghép MP4 dọc 1080x1920",
+                    color = Color.White,
+                    fontSize = 13.sp,
+                    fontWeight = FontWeight.Bold
+                )
+                val roi = project.subtitleRoi.normalized()
+                Stage5ChecklistItem(
+                    passed = true,
+                    label = "Vùng làm mờ chữ gốc: rộng ${roi.widthPercent}%, cao ${roi.heightPercent}% (đã khoanh ở Bước 2)"
+                )
+                Stage5ChecklistItem(
+                    passed = readinessReport.isStage3Approved,
+                    label = if (readinessReport.isStage3Approved) {
+                        "Phụ đề tiếng Việt: đã duyệt đủ (${segments.count { it.vietnameseText.isNotBlank() }} dòng)"
+                    } else {
+                        "Phụ đề tiếng Việt: chưa duyệt đủ ở Bước 3"
+                    }
+                )
+                Stage5ChecklistItem(
+                    passed = readinessReport.isVoiceLocked && readinessReport.totalChunkCount > 0 && readinessReport.readyChunkCount == readinessReport.totalChunkCount,
+                    label = if (readinessReport.isVoiceLocked) {
+                        "Giọng ElevenLabs (${readinessReport.lockedVoiceName}): ${readinessReport.readyChunkCount}/${readinessReport.totalChunkCount} đoạn sẵn sàng"
+                    } else {
+                        "Giọng ElevenLabs: chưa khóa giọng & tạo đoạn ở Bước 4"
+                    }
+                )
+            }
+        }
+
+        // 1. DEDICATED FINAL EXPORT BUTTON COMPONENT
         FinalExportButton(
             project = project,
             isRendering = isRenderingFFmpeg,
@@ -98,7 +174,11 @@ fun ExportStudioCard(
             onTriggerFFmpegRender = onTriggerFFmpegRender,
             onDownloadFile = onDownloadFile,
             onOpenFile = onOpenFile,
-            batteryInfo = batteryInfo
+            batteryInfo = batteryInfo,
+            readinessReport = readinessReport,
+            onGoToBlockingStep = {
+                onGoToStep(if (!readinessReport.isStage3Approved) 2 else 3)
+            }
         )
 
         // Tùy chọn tải phụ đề / kịch bản độc lập (gọn gàng, bảo mật)
@@ -208,10 +288,36 @@ fun shareFile(context: Context, file: File, mimeType: String) {
         val sendIntent = Intent(Intent.ACTION_SEND).apply {
             type = mimeType
             putExtra(Intent.EXTRA_SUBJECT, file.name)
-            putExtra(Intent.EXTRA_TEXT, "File xuất từ DubStudio AI: ${file.name}")
+            putExtra(Intent.EXTRA_TEXT, "File xuất từ Rexth: ${file.name}")
             addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
         }
         context.startActivity(Intent.createChooser(sendIntent, "Chia sẻ ${file.name}"))
     } catch (_: Exception) {
     }
 }
+
+@Composable
+private fun Stage5ChecklistItem(
+    passed: Boolean,
+    label: String
+) {
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(8.dp)
+    ) {
+        Icon(
+            imageVector = if (passed) Icons.Default.CheckCircle else Icons.Default.Warning,
+            contentDescription = null,
+            tint = if (passed) StudioGreen else StudioAmber,
+            modifier = Modifier.size(16.dp)
+        )
+        Text(
+            text = label,
+            color = if (passed) Color.White.copy(alpha = 0.9f) else StudioAmber,
+            fontSize = 11.sp,
+            lineHeight = 15.sp
+        )
+    }
+}
+

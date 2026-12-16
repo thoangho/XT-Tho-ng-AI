@@ -11,10 +11,23 @@ import com.example.data.remote.CloudProject
 import com.example.data.remote.CloudSubtitleSegment
 import com.aistudio.dubstudio.vmqxrt.data.ApiKeyManager
 import com.aistudio.dubstudio.vmqxrt.model.SubtitleSegment
+import com.aistudio.dubstudio.vmqxrt.network.FirebaseGeminiService
 import com.aistudio.dubstudio.vmqxrt.network.GeminiAudioSubtitler
+import com.aistudio.dubstudio.vmqxrt.network.GlossaryEntry
+import com.aistudio.dubstudio.vmqxrt.network.Stage3TranslationHelper
+import com.aistudio.dubstudio.vmqxrt.network.SubtitleExtractionMerger
 import com.aistudio.dubstudio.vmqxrt.model.DubbingConfig
+import com.aistudio.dubstudio.vmqxrt.tts.ElevenLabsTtsEngine
+import com.aistudio.dubstudio.vmqxrt.tts.ElevenLabsVoicePreferences
+import com.aistudio.dubstudio.vmqxrt.tts.ElevenLabsVoiceSample
+import com.aistudio.dubstudio.vmqxrt.tts.LockedVoiceSpec
+import com.aistudio.dubstudio.vmqxrt.tts.Stage4VoiceChunkHelper
+import com.aistudio.dubstudio.vmqxrt.tts.VoiceChunkStatus
+import com.aistudio.dubstudio.vmqxrt.tts.VoiceGenderOption
+import com.aistudio.dubstudio.vmqxrt.tts.VoiceScriptChunk
 import com.example.data.model.MaskConfig
 import com.example.data.model.SubtitleConfig
+import com.example.data.model.SubtitleRoi
 import com.example.data.model.VideoProject
 import com.example.data.model.VoiceOption
 import com.example.data.network.TranslationService
@@ -22,8 +35,10 @@ import com.example.data.repository.TranslationRepository
 import com.example.data.subtitle.SubtitleFileService
 import com.example.data.tts.VoiceDubbingService
 import com.aistudio.dubstudio.vmqxrt.video.AudioExtractorHelper
+import com.aistudio.dubstudio.vmqxrt.video.Stage5ExportHelper
 import com.example.data.video.FFmpegOptions
 import com.example.data.video.VideoExportService
+import com.example.data.video.VideoFrameExtractor
 import com.example.data.video.VideoImportService
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
@@ -35,6 +50,8 @@ import kotlinx.coroutines.flow.update
 import com.example.data.network.ApiKeyException
 import com.example.util.BatteryHelper
 import com.example.util.BatteryInfo
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.launch
 import android.widget.Toast
 import java.io.File
@@ -50,7 +67,20 @@ data class StudioUiState(
     val processingStageTitle: String = "",
     val processingProgress: Float = 0f,
     val processingLogs: List<String> = emptyList(),
-    val selectedTab: Int = 0, // 0: Video & Mask, 1: Subtitle Table, 2: Voice & Dubbing, 3: Export
+    val processingTitle: String = "Tiến trình Xử lý Rexth",
+    val processingSubtitle: String = "Đang xử lý nền theo từng đoạn nhỏ",
+    val processingStep1Label: String = "[1/2] Tách khung hình & Đọc chữ trên hình",
+    val processingStep2Label: String = "[2/2] Nhận dạng giọng nói & Gộp bảng chữ gốc",
+    val selectedTab: Int = 0, // 0: Khoanh vùng, 1: Bảng chữ gốc, 2: Duyệt dịch, 3: Lồng tiếng, 4: Xuất bản
+    val stage3Glossary: List<GlossaryEntry> = emptyList(),
+    val voicePreferences: ElevenLabsVoicePreferences = ElevenLabsVoicePreferences(),
+    val voiceSamples: List<ElevenLabsVoiceSample> = emptyList(),
+    val selectedSampleVoiceId: String = "",
+    val isGeneratingVoiceSamples: Boolean = false,
+    val voiceSampleStatusMessage: String = "",
+    val lockedVoiceSpec: LockedVoiceSpec = LockedVoiceSpec(),
+    val voiceChunks: List<VoiceScriptChunk> = emptyList(),
+    val playingAudioTag: String? = null,
     val availableVoices: List<VoiceOption> = VoiceOption.ALL_VOICES,
     val lastExportedSrt: File? = null,
     val lastExportedVideo: File? = null,
@@ -112,12 +142,14 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
     private var lastSpokenSegmentId: Long? = null
 
     init {
-        val savedKeys = ApiKeyManager.getSavedApiKeys(application)
-        val savedKeyText = savedKeys.joinToString("\n")
-        _uiState.update { it.copy(userApiKey = savedKeyText, savedApiKeys = savedKeys) }
+        viewModelScope.launch(Dispatchers.IO) {
+            val savedKeys = ApiKeyManager.getSavedApiKeys(application)
+            val savedKeyText = savedKeys.joinToString("\n")
+            _uiState.update { it.copy(userApiKey = savedKeyText, savedApiKeys = savedKeys) }
+        }
 
         // Quan sát danh sách dự án từ Room DB nhưng KHÔNG tự động nạp activeProject khi khởi động
-        // Mặc định ban đầu luôn là màn hình chờ (Ảnh 1) yêu cầu người dùng bấm chọn hoặc thêm video
+        // Mặc định ban đầu luôn là màn hình chờ yêu cầu người dùng bấm chọn hoặc thêm video
         viewModelScope.launch {
             projectDao.getAllProjects().collect { projects ->
                 _uiState.update { it.copy(allProjects = projects) }
@@ -130,9 +162,11 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
 
         // Quan sát mức pin và nguồn sạc theo thời gian thực để bảo vệ render
         viewModelScope.launch {
-            BatteryHelper.observeBattery(application).collect { battery ->
-                _uiState.update { it.copy(batteryInfo = battery) }
-            }
+            BatteryHelper.observeBattery(application)
+                .flowOn(Dispatchers.IO)
+                .collect { battery ->
+                    _uiState.update { it.copy(batteryInfo = battery) }
+                }
         }
     }
 
@@ -337,11 +371,18 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
     fun closeCurrentProject() {
         playbackJob?.cancel()
         dubbingService.stopSpeaking()
+        ElevenLabsTtsEngine.stopAudioPlayback()
         _uiState.update {
             it.copy(
                 activeProject = null,
                 hasVideoLoaded = false,
                 segments = emptyList(),
+                stage3Glossary = emptyList(),
+                voiceSamples = emptyList(),
+                selectedSampleVoiceId = "",
+                lockedVoiceSpec = LockedVoiceSpec(),
+                voiceChunks = emptyList(),
+                playingAudioTag = null,
                 currentPlaybackTimeMs = 0L,
                 isPlaying = false,
                 isDubbingPlaying = false,
@@ -361,12 +402,21 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
             val project = projectDao.getProjectById(projectId)
             if (project != null) {
                 val segments = subtitleDao.getSubtitlesList(projectId)
-                val allApproved = segments.isNotEmpty() && segments.all { it.isApproved }
+                val allApproved = segments.isNotEmpty() && segments.all { it.isApproved && it.vietnameseText.isNotBlank() }
+                val restoredLock = LockedVoiceSpec.fromJson(project.lockedVoiceJson)
+                val restoredChunks = Stage4VoiceChunkHelper.parseChunks(project.stage4ChunksJson)
                 _uiState.update {
                     it.copy(
                         activeProject = project,
                         hasVideoLoaded = true,
                         segments = segments,
+                        stage3Glossary = Stage3TranslationHelper.parseGlossary(project.glossaryJson),
+                        lockedVoiceSpec = restoredLock,
+                        voicePreferences = if (restoredLock.isLocked) restoredLock.preferences else it.voicePreferences,
+                        selectedSampleVoiceId = restoredLock.voiceId,
+                        voiceSamples = emptyList(),
+                        voiceChunks = restoredChunks,
+                        playingAudioTag = null,
                         translationSuccessful = segments.any { s -> s.vietnameseText.isNotBlank() },
                         isSubtitlesConfirmed = allApproved,
                         isDubbingPlaying = false,
@@ -403,12 +453,20 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
                 }
                 projectDao.insertProject(result.project)
                 subtitleDao.insertSubtitles(result.segments)
-                val allApproved = result.segments.isNotEmpty() && result.segments.all { it.isApproved }
+                val allApproved = result.segments.isNotEmpty() && result.segments.all { it.isApproved && it.vietnameseText.isNotBlank() }
+                ElevenLabsTtsEngine.stopAudioPlayback()
                 _uiState.update {
                     it.copy(
                         activeProject = result.project,
                         hasVideoLoaded = true,
                         segments = result.segments,
+                        stage3Glossary = Stage3TranslationHelper.parseGlossary(result.project.glossaryJson),
+                        voiceSamples = emptyList(),
+                        selectedSampleVoiceId = "",
+                        voiceSampleStatusMessage = "",
+                        lockedVoiceSpec = LockedVoiceSpec(),
+                        voiceChunks = emptyList(),
+                        playingAudioTag = null,
                         currentPlaybackTimeMs = 0,
                         isPlaying = false,
                         isDubbingPlaying = false,
@@ -451,12 +509,20 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
                 }
                 projectDao.insertProject(result.project)
                 subtitleDao.insertSubtitles(result.segments)
-                val allApproved = result.segments.isNotEmpty() && result.segments.all { it.isApproved }
+                val allApproved = result.segments.isNotEmpty() && result.segments.all { it.isApproved && it.vietnameseText.isNotBlank() }
+                ElevenLabsTtsEngine.stopAudioPlayback()
                 _uiState.update {
                     it.copy(
                         activeProject = result.project,
                         hasVideoLoaded = true,
                         segments = result.segments,
+                        stage3Glossary = Stage3TranslationHelper.parseGlossary(result.project.glossaryJson),
+                        voiceSamples = emptyList(),
+                        selectedSampleVoiceId = "",
+                        voiceSampleStatusMessage = "",
+                        lockedVoiceSpec = LockedVoiceSpec(),
+                        voiceChunks = emptyList(),
+                        playingAudioTag = null,
                         currentPlaybackTimeMs = 0,
                         isPlaying = false,
                         isDubbingPlaying = false,
@@ -472,24 +538,6 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
                 _uiState.update { it.copy(isProcessing = false) }
                 showNotice("❌ Lỗi khi tải video từ liên kết: ${t.localizedMessage ?: t.message ?: "Vui lòng thử lại"}")
             }
-        }
-    }
-
-    fun createManualProject(title: String, durationSec: Int, isVertical: Boolean) {
-        viewModelScope.launch {
-            val result = VideoImportService.createManualProject(title, durationSec, isVertical)
-            projectDao.insertProject(result.project)
-            subtitleDao.insertSubtitles(result.segments)
-            _uiState.update {
-                it.copy(
-                    activeProject = result.project,
-                    hasVideoLoaded = true,
-                    segments = result.segments,
-                    currentPlaybackTimeMs = 0,
-                    isPlaying = false
-                )
-            }
-            showNotice("✅ Đã tạo dự án dịch mới: ${result.project.title}")
         }
     }
 
@@ -513,6 +561,12 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
                         isDubbingGenerating = false,
                         isSubtitlesConfirmed = false,
                         translationSuccessful = false,
+                        stage3Glossary = emptyList(),
+                        voiceSamples = emptyList(),
+                        selectedSampleVoiceId = "",
+                        lockedVoiceSpec = LockedVoiceSpec(),
+                        voiceChunks = emptyList(),
+                        playingAudioTag = null,
                         selectedTab = 0
                     )
                 }
@@ -534,6 +588,16 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
     fun updateSubtitleConfig(newConfig: SubtitleConfig) {
         val current = _uiState.value.activeProject ?: return
         val updated = current.copy(subtitleConfig = newConfig, updatedAt = System.currentTimeMillis())
+        _uiState.update { it.copy(activeProject = updated) }
+        viewModelScope.launch {
+            projectDao.updateProject(updated)
+        }
+    }
+
+    fun updateSubtitleRoi(newRoi: SubtitleRoi) {
+        val current = _uiState.value.activeProject ?: return
+        val normalized = newRoi.normalized()
+        val updated = current.copy(subtitleRoi = normalized, updatedAt = System.currentTimeMillis())
         _uiState.update { it.copy(activeProject = updated) }
         viewModelScope.launch {
             projectDao.updateProject(updated)
@@ -597,10 +661,12 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
             if (index != -1) {
                 val updatedSeg = segments[index].copy(
                     vietnameseText = newVietnameseText,
-                    isEdited = true
+                    isEdited = true,
+                    isApproved = false
                 )
                 segments[index] = updatedSeg
-                _uiState.update { it.copy(segments = segments) }
+                val allApproved = segments.isNotEmpty() && segments.all { it.isApproved && it.vietnameseText.isNotBlank() }
+                _uiState.update { it.copy(segments = segments, isSubtitlesConfirmed = allApproved) }
                 subtitleDao.updateSubtitle(updatedSeg)
             }
         }
@@ -613,6 +679,23 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
             if (index != -1) {
                 val updatedSeg = segments[index].copy(
                     originalChinese = newChineseText,
+                    isEdited = true
+                )
+                segments[index] = updatedSeg
+                _uiState.update { it.copy(segments = segments) }
+                subtitleDao.updateSubtitle(updatedSeg)
+            }
+        }
+    }
+
+    fun updateSegmentTextType(segmentId: Long, newType: String) {
+        val normalizedType = SubtitleSegment.normalizeTextType(newType)
+        viewModelScope.launch {
+            val segments = _uiState.value.segments.toMutableList()
+            val index = segments.indexOfFirst { it.id == segmentId }
+            if (index != -1) {
+                val updatedSeg = segments[index].copy(
+                    textType = normalizedType,
                     isEdited = true
                 )
                 segments[index] = updatedSeg
@@ -794,11 +877,11 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
                     it.copy(
                         segments = result.segments,
                         translationSuccessful = true,
-                        isSubtitlesConfirmed = true,
+                        isSubtitlesConfirmed = false,
                         currentPlaybackTimeMs = 0,
                         isPlaying = false,
                         isProcessing = false,
-                        selectedTab = 1 // Chuyển sang Tab Phụ đề
+                        selectedTab = 2 // Chuyển sang Tab Duyệt dịch để người dùng duyệt trước khi lồng tiếng
                     )
                 }
 
@@ -880,7 +963,8 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
         viewModelScope.launch {
             subtitleDao.deleteSubtitle(segment)
             val updated = _uiState.value.segments.filter { it.id != segment.id }
-            _uiState.update { it.copy(segments = updated) }
+            val allApproved = updated.isNotEmpty() && updated.all { it.isApproved && it.vietnameseText.isNotBlank() }
+            _uiState.update { it.copy(segments = updated, isSubtitlesConfirmed = allApproved) }
             showNotice("Đã xóa đoạn phụ đề số ${segment.indexNumber}")
         }
     }
@@ -889,7 +973,32 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
         val project = _uiState.value.activeProject ?: return
         val currentSegs = _uiState.value.segments
         if (currentSegs.isEmpty()) {
-            showNotice("⚠️ Chưa có phụ đề nào để xác nhận! Vui lòng dịch bằng AI hoặc tải file phụ đề trước.")
+            showNotice("⚠️ Chưa có phụ đề nào để duyệt! Vui lòng quét và dịch trước.")
+            return
+        }
+
+        val blankRows = currentSegs.filter { it.vietnameseText.isBlank() }
+        if (blankRows.isNotEmpty()) {
+            showNotice("⚠️ Còn ${blankRows.size} dòng chưa có bản dịch tiếng Việt. Vui lòng dịch hoặc nhập đủ trước khi duyệt.")
+            return
+        }
+
+        val numberMismatchRows = currentSegs.filter {
+            Stage3TranslationHelper.analyzeSegmentQuality(it).hasNumberMismatch
+        }
+        if (numberMismatchRows.isNotEmpty()) {
+            val firstBad = numberMismatchRows.first()
+            val metrics = Stage3TranslationHelper.analyzeSegmentQuality(firstBad)
+            val detail = buildString {
+                if (metrics.missingNumbers.isNotEmpty()) append("thiếu số ${metrics.missingNumbers.joinToString(", ")} ")
+                if (metrics.extraNumbers.isNotEmpty()) append("dư số ${metrics.extraNumbers.joinToString(", ")}")
+            }.trim()
+            _uiState.update {
+                it.copy(
+                    errorAlertTitle = "Cảnh báo lệch số liệu",
+                    errorAlertMessage = "Không thể duyệt toàn bảng vì dòng #${firstBad.indexNumber} bị thay đổi số liệu ($detail). Vui lòng sửa lại đúng sự thật rồi bấm Duyệt."
+                )
+            }
             return
         }
 
@@ -900,10 +1009,10 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
                 it.copy(
                     segments = approvedSegs,
                     isSubtitlesConfirmed = true,
-                    selectedTab = 2 // Chuyển tuần tự sang Tab Lồng tiếng
+                    selectedTab = 3 // Chuyển tuần tự sang Tab Lồng tiếng AI
                 )
             }
-            showNotice("✅ Đã xác nhận & chốt ${approvedSegs.size} câu phụ đề! Đã chuyển sang Tab Lồng tiếng.")
+            showNotice("✅ Đã duyệt toàn bộ ${approvedSegs.size} dòng dịch & chốt bảng! Sẵn sàng chọn giọng lồng tiếng.")
         }
     }
 
@@ -912,10 +1021,23 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
             val segments = _uiState.value.segments.toMutableList()
             val index = segments.indexOfFirst { it.id == segmentId }
             if (index != -1) {
-                val updated = segments[index].copy(isApproved = !segments[index].isApproved)
+                val target = segments[index]
+                val willApprove = !target.isApproved
+                if (willApprove) {
+                    if (target.vietnameseText.isBlank()) {
+                        showNotice("⚠️ Dòng #${target.indexNumber} chưa có nội dung tiếng Việt nên chưa thể duyệt.")
+                        return@launch
+                    }
+                    val metrics = Stage3TranslationHelper.analyzeSegmentQuality(target)
+                    if (metrics.hasNumberMismatch) {
+                        showNotice("⚠️ Dòng #${target.indexNumber} bị đổi số liệu so với chữ gốc (gốc: ${metrics.sourceNumbers.joinToString()}). Hãy sửa lại đúng số trước khi bấm Duyệt.")
+                        return@launch
+                    }
+                }
+                val updated = target.copy(isApproved = willApprove)
                 segments[index] = updated
-                val anyApproved = segments.any { it.isApproved && it.vietnameseText.isNotBlank() }
-                _uiState.update { it.copy(segments = segments, isSubtitlesConfirmed = anyApproved) }
+                val allApproved = segments.isNotEmpty() && segments.all { it.isApproved && it.vietnameseText.isNotBlank() }
+                _uiState.update { it.copy(segments = segments, isSubtitlesConfirmed = allApproved) }
                 subtitleDao.updateSubtitle(updated)
             }
         }
@@ -923,6 +1045,625 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
 
     fun approveAllSegments() {
         confirmAndApproveAllSubtitles()
+    }
+
+    fun addOrUpdateGlossaryEntry(originalTerm: String, vietnameseTerm: String, category: String) {
+        val project = _uiState.value.activeProject ?: return
+        val orig = originalTerm.trim()
+        val vi = vietnameseTerm.trim()
+        if (orig.isBlank() || vi.isBlank()) return
+        val cat = GlossaryEntry.normalizeCategory(category)
+
+        val current = _uiState.value.stage3Glossary.toMutableList()
+        val existingIdx = current.indexOfFirst { it.originalTerm.equals(orig, ignoreCase = true) }
+        val newEntry = GlossaryEntry(orig, vi, cat)
+        if (existingIdx >= 0) {
+            current[existingIdx] = newEntry
+        } else {
+            current.add(newEntry)
+        }
+        val json = Stage3TranslationHelper.serializeGlossary(current)
+        val updatedProject = project.copy(glossaryJson = json, updatedAt = System.currentTimeMillis())
+        _uiState.update { it.copy(stage3Glossary = current, activeProject = updatedProject) }
+        viewModelScope.launch {
+            projectDao.updateProject(updatedProject)
+        }
+    }
+
+    fun removeGlossaryEntry(originalTerm: String) {
+        val project = _uiState.value.activeProject ?: return
+        val updatedList = _uiState.value.stage3Glossary.filterNot {
+            it.originalTerm.equals(originalTerm, ignoreCase = true)
+        }
+        val json = Stage3TranslationHelper.serializeGlossary(updatedList)
+        val updatedProject = project.copy(glossaryJson = json, updatedAt = System.currentTimeMillis())
+        _uiState.update { it.copy(stage3Glossary = updatedList, activeProject = updatedProject) }
+        viewModelScope.launch {
+            projectDao.updateProject(updatedProject)
+        }
+    }
+
+    fun autoWrapSegmentToTwoLines(segmentId: Long) {
+        viewModelScope.launch {
+            val segments = _uiState.value.segments.toMutableList()
+            val index = segments.indexOfFirst { it.id == segmentId }
+            if (index != -1) {
+                val seg = segments[index]
+                val wrapped = Stage3TranslationHelper.formatToMaxTwoLines(seg.vietnameseText)
+                val updated = seg.copy(vietnameseText = wrapped, isEdited = true, isApproved = false)
+                segments[index] = updated
+                _uiState.update { it.copy(segments = segments, isSubtitlesConfirmed = false) }
+                subtitleDao.updateSubtitle(updated)
+            }
+        }
+    }
+
+    /**
+     * GIAI ĐOẠN 3:
+     * 1. Lập bảng thuật ngữ (Tên riêng, Địa danh, Tên luật) dùng thống nhất toàn video.
+     * 2. Dịch tự nhiên + Làm mềm từ ngữ máu me/bạo lực (giữ đúng sự thật, ghi rõ từ gốc -> từ đã đổi).
+     * 3. Rút gọn tối đa 2 dòng (30-35 ký tự/dòng, ~3 từ/giây), soát chính tả, ngữ pháp, số liệu.
+     * 4. Mở màn hình Duyệt dịch (Tab 2) để người dùng tự sửa & bấm Duyệt từng dòng trước khi sang Lồng tiếng.
+     */
+    fun runStage3TranslationAndPrepareReview() {
+        val project = _uiState.value.activeProject
+        if (project == null) {
+            _uiState.update {
+                it.copy(
+                    errorAlertTitle = "Chưa có video",
+                    errorAlertMessage = "Vui lòng tải lên video MP4 trước."
+                )
+            }
+            return
+        }
+
+        val sourceSegments = _uiState.value.segments.ifEmpty { emptyList() }
+        if (sourceSegments.isEmpty()) {
+            _uiState.update {
+                it.copy(
+                    errorAlertTitle = "Chưa có bảng chữ gốc",
+                    errorAlertMessage = "Hãy quét chữ & giọng nói ở Giai đoạn 2 trước khi sang Giai đoạn 3."
+                )
+            }
+            return
+        }
+
+        processingJob?.cancel()
+        processingJob = viewModelScope.launch {
+            _uiState.update {
+                it.copy(
+                    isProcessing = true,
+                    processingStage = 1,
+                    processingTitle = "Dịch & Làm mềm từ ngữ (GĐ 3)",
+                    processingSubtitle = "Lập thuật ngữ -> Dịch rút gọn -> Kiểm tra số liệu",
+                    processingStep1Label = "[1/2] Lập bảng thuật ngữ (Tên riêng / Địa danh / Tên luật)",
+                    processingStep2Label = "[2/2] Dịch tự nhiên, làm mềm & rút gọn 2 dòng (~3 từ/giây)",
+                    processingStageTitle = "Đang lập bảng thuật ngữ thống nhất...",
+                    processingProgress = 0.08f,
+                    processingLogs = listOf("Bắt đầu xử lý ${sourceSegments.size} dòng chữ gốc...")
+                )
+            }
+
+            try {
+                // Bước 1: Lập bảng thuật ngữ thống nhất
+                val glossaryRes = FirebaseGeminiService.extractUnifiedGlossary(
+                    segments = sourceSegments,
+                    videoTitle = project.title
+                )
+                val glossary = glossaryRes.getOrElse { err ->
+                    throw err
+                }
+                val glossaryJson = Stage3TranslationHelper.serializeGlossary(glossary)
+                val updatedProject = project.copy(
+                    glossaryJson = glossaryJson,
+                    updatedAt = System.currentTimeMillis()
+                )
+                projectDao.updateProject(updatedProject)
+                addLog("-> Đã lập ${glossary.size} thuật ngữ thống nhất (tên riêng, địa danh, tên luật).")
+
+                // Bước 2: Chia từng đoạn nhỏ (10 dòng/lô) dịch + làm mềm + rút gọn + soát lỗi
+                val batches = sourceSegments.chunked(10)
+                val translatedSegments = mutableListOf<SubtitleSegment>()
+                var failedBatches = 0
+                var lastBatchError: Throwable? = null
+
+                for ((batchIdx, batch) in batches.withIndex()) {
+                    _uiStateupdateSafe(
+                        stage = 2,
+                        progress = 0.25f + ((batchIdx.toFloat() / batches.size.coerceAtLeast(1)) * 0.70f),
+                        title = "Dịch & làm mềm lô ${batchIdx + 1}/${batches.size}..."
+                    )
+                    addLog("Đang xử lý lô ${batchIdx + 1}/${batches.size} (${batch.size} dòng)...")
+
+                    val batchRes = FirebaseGeminiService.translatePolishAndSoftenBatch(
+                        segments = batch,
+                        glossary = glossary,
+                        videoTitle = project.title
+                    )
+
+                    batchRes.onSuccess { resultMap ->
+                        batch.forEachIndexed { localIdx, seg ->
+                            val item = resultMap[localIdx + 1]
+                            val viText = item?.vietnameseText?.ifBlank { seg.vietnameseText } ?: seg.vietnameseText
+                            val softenedJson = if (item != null && item.softenedChanges.isNotEmpty()) {
+                                Stage3TranslationHelper.serializeSoftenedChanges(item.softenedChanges)
+                            } else {
+                                ""
+                            }
+                            translatedSegments.add(
+                                seg.copy(
+                                    vietnameseText = viText,
+                                    softenedChangesJson = softenedJson,
+                                    isEdited = false,
+                                    isApproved = false // Bắt buộc người dùng kiểm tra & bấm Duyệt
+                                )
+                            )
+                        }
+                        addLog("-> Xong lô ${batchIdx + 1}/${batches.size}.")
+                    }.onFailure { err ->
+                        failedBatches++
+                        lastBatchError = err
+                        addLog("⚠️ Lô ${batchIdx + 1} gặp lỗi: ${err.localizedMessage ?: err.message}")
+                        batch.forEach { seg ->
+                            translatedSegments.add(seg.copy(isApproved = false))
+                        }
+                    }
+                }
+
+                if (failedBatches >= batches.size && lastBatchError != null) {
+                    throw lastBatchError!!
+                }
+
+                subtitleDao.deleteSubtitlesForProject(project.id)
+                subtitleDao.insertSubtitles(translatedSegments)
+                val savedSegments = subtitleDao.getSubtitlesList(project.id)
+
+                val softenedRowCount = savedSegments.count {
+                    Stage3TranslationHelper.parseSoftenedChanges(it.softenedChangesJson).isNotEmpty()
+                }
+                val mismatchCount = savedSegments.count {
+                    Stage3TranslationHelper.analyzeSegmentQuality(it).hasNumberMismatch
+                }
+
+                _uiState.update {
+                    it.copy(
+                        isProcessing = false,
+                        processingStage = 2,
+                        processingProgress = 1.0f,
+                        processingStageTitle = "Hoàn tất bản dịch! Mời bạn kiểm tra & bấm Duyệt.",
+                        activeProject = updatedProject,
+                        stage3Glossary = glossary,
+                        segments = savedSegments,
+                        translationSuccessful = true,
+                        isSubtitlesConfirmed = false,
+                        selectedTab = 2 // Mở màn hình Duyệt dịch
+                    )
+                }
+
+                val summaryNotice = buildString {
+                    append("Đã dịch xong ${savedSegments.size} dòng (${glossary.size} thuật ngữ, làm mềm $softenedRowCount dòng).")
+                    if (mismatchCount > 0) {
+                        append(" ⚠️ Có $mismatchCount dòng cần kiểm tra lại số liệu!")
+                    } else {
+                        append(" Hãy kiểm tra và bấm Duyệt từng dòng.")
+                    }
+                }
+                showNotice(summaryNotice)
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                _uiState.update {
+                    it.copy(
+                        isProcessing = false,
+                        processingProgress = 0f,
+                        processingStageTitle = "Đã hủy dịch Giai đoạn 3."
+                    )
+                }
+            } catch (t: Throwable) {
+                val detail = t.localizedMessage ?: t.message ?: "Lỗi dịch AI"
+                _uiState.update {
+                    it.copy(
+                        isProcessing = false,
+                        errorAlertTitle = "Dịch Giai đoạn 3 thất bại",
+                        errorAlertMessage = "Không thể dịch và xử lý bản dịch: $detail"
+                    )
+                }
+            }
+        }
+    }
+
+    // ==================== GIAI ĐOẠN 4: ELEVENLABS VOICE ====================
+
+    fun updateElevenLabsVoicePreferences(newPrefs: ElevenLabsVoicePreferences) {
+        if (_uiState.value.lockedVoiceSpec.isLocked) {
+            showNotice("Giọng đọc đã bị KHÓA. Hãy bấm \"Mở khóa để đổi giọng\" nếu muốn chọn lại.")
+            return
+        }
+        _uiState.update {
+            it.copy(
+                voicePreferences = newPrefs,
+                voiceSamples = emptyList(),
+                selectedSampleVoiceId = "",
+                voiceSampleStatusMessage = ""
+            )
+        }
+    }
+
+    fun selectElevenLabsVoiceSample(voiceId: String) {
+        if (_uiState.value.lockedVoiceSpec.isLocked) {
+            showNotice("Giọng đọc đã KHÓA. Không thể đổi giữa chừng.")
+            return
+        }
+        _uiState.update { it.copy(selectedSampleVoiceId = voiceId) }
+    }
+
+    fun generateThreeElevenLabsSamples() {
+        val project = _uiState.value.activeProject ?: return
+        if (_uiState.value.lockedVoiceSpec.isLocked) {
+            showNotice("Giọng đọc đã được KHÓA. Mở khóa trước nếu muốn nghe thử lại.")
+            return
+        }
+
+        val allNonBlank = _uiState.value.segments.filter { it.vietnameseText.isNotBlank() }
+        val approvedSegs = allNonBlank.filter { it.isApproved }
+        if (!_uiState.value.isSubtitlesConfirmed || approvedSegs.isEmpty() || approvedSegs.size < allNonBlank.size) {
+            showNotice("⚠️ Cần bấm Duyệt đủ bảng dịch ở Giai đoạn 3 trước khi tạo mẫu giọng!")
+            _uiState.update { it.copy(selectedTab = 2) }
+            return
+        }
+
+        val prefs = _uiState.value.voicePreferences
+        val sampleText = Stage4VoiceChunkHelper.buildSampleAuditionText(approvedSegs, prefs)
+
+        dubbingGenerationJob?.cancel()
+        ElevenLabsTtsEngine.stopAudioPlayback()
+        _uiState.update {
+            it.copy(
+                isGeneratingVoiceSamples = true,
+                voiceSampleStatusMessage = "Đang gọi ElevenLabs tạo 3 mẫu giọng (15–20 giây)...",
+                playingAudioTag = null
+            )
+        }
+
+        dubbingGenerationJob = viewModelScope.launch {
+            val res = ElevenLabsTtsEngine.generateThreeSampleAuditions(
+                context = getApplication(),
+                projectId = project.id,
+                sampleText = sampleText,
+                preferences = prefs
+            )
+            res.onSuccess { samples ->
+                _uiState.update {
+                    it.copy(
+                        isGeneratingVoiceSamples = false,
+                        voiceSamples = samples,
+                        selectedSampleVoiceId = samples.firstOrNull()?.voiceId.orEmpty(),
+                        voiceSampleStatusMessage = "✅ Đã tạo xong 3 mẫu giọng (15–20 giây). Bấm nghe từng mẫu rồi chọn khóa!"
+                    )
+                }
+                showNotice("Đã tạo 3 mẫu giọng ElevenLabs. Nghe thử và chọn 1 giọng ưng ý để KHÓA.")
+            }.onFailure { err ->
+                val msg = err.localizedMessage ?: err.message ?: "Không tạo được mẫu giọng ElevenLabs."
+                _uiState.update {
+                    it.copy(
+                        isGeneratingVoiceSamples = false,
+                        voiceSampleStatusMessage = "❌ $msg",
+                        errorAlertTitle = "Lỗi tạo 3 mẫu ElevenLabs",
+                        errorAlertMessage = msg
+                    )
+                }
+            }
+        }
+    }
+
+    fun playOrStopStage4Audio(tag: String, filePath: String) {
+        if (_uiState.value.playingAudioTag == tag) {
+            ElevenLabsTtsEngine.stopAudioPlayback()
+            _uiState.update { it.copy(playingAudioTag = null) }
+            return
+        }
+        _uiState.update { it.copy(playingAudioTag = tag) }
+        ElevenLabsTtsEngine.playAudioFile(
+            filePath = filePath,
+            onComplete = {
+                _uiState.update { state ->
+                    if (state.playingAudioTag == tag) state.copy(playingAudioTag = null) else state
+                }
+            },
+            onError = { err ->
+                _uiState.update { it.copy(playingAudioTag = null) }
+                showNotice("❌ $err")
+            }
+        )
+    }
+
+    fun lockSelectedVoiceAndPlanChunks() {
+        val project = _uiState.value.activeProject ?: return
+        val selectedId = _uiState.value.selectedSampleVoiceId
+        val chosenSample = _uiState.value.voiceSamples.firstOrNull { it.voiceId == selectedId }
+        if (chosenSample == null) {
+            showNotice("Vui lòng tạo và chọn 1 trong 3 mẫu giọng trước khi KHÓA!")
+            return
+        }
+
+        val approvedSegs = _uiState.value.segments.filter { it.isApproved && it.vietnameseText.isNotBlank() }
+        if (approvedSegs.isEmpty() || !_uiState.value.isSubtitlesConfirmed) {
+            showNotice("Cần duyệt bảng dịch ở Giai đoạn 3 trước.")
+            _uiState.update { it.copy(selectedTab = 2) }
+            return
+        }
+
+        val prefs = _uiState.value.voicePreferences
+        val lockSpec = LockedVoiceSpec(
+            isLocked = true,
+            voiceId = chosenSample.voiceId,
+            voiceName = chosenSample.voiceName,
+            preferences = prefs
+        )
+        val plannedChunks = Stage4VoiceChunkHelper.planChunksFor10To20Seconds(
+            segments = approvedSegs,
+            lockedVoiceId = lockSpec.voiceId
+        )
+
+        val updatedDubConfig = project.dubbingConfig.copy(
+            voiceId = lockSpec.voiceId,
+            voiceName = "${lockSpec.voiceName} (${prefs.gender.label}, ${prefs.emotion.label})",
+            isMale = prefs.gender == VoiceGenderOption.MALE,
+            speechRate = prefs.speed.factor
+        )
+        val updatedProject = project.copy(
+            dubbingConfig = updatedDubConfig,
+            lockedVoiceJson = lockSpec.toJson(),
+            stage4ChunksJson = Stage4VoiceChunkHelper.serializeChunks(plannedChunks),
+            updatedAt = System.currentTimeMillis()
+        )
+
+        _uiState.update {
+            it.copy(
+                activeProject = updatedProject,
+                lockedVoiceSpec = lockSpec,
+                voiceChunks = plannedChunks
+            )
+        }
+        viewModelScope.launch {
+            projectDao.updateProject(updatedProject)
+        }
+        showNotice("🔒 Đã KHÓA giọng \"${lockSpec.voiceName}\" và chia thành ${plannedChunks.size} đoạn (10–20 giây).")
+    }
+
+    fun unlockElevenLabsVoice() {
+        val project = _uiState.value.activeProject ?: return
+        ElevenLabsTtsEngine.stopAudioPlayback()
+        dubbingGenerationJob?.cancel()
+        val unlocked = LockedVoiceSpec(
+            isLocked = false,
+            voiceId = "",
+            voiceName = "",
+            preferences = _uiState.value.voicePreferences
+        )
+        val chunkDir = File(getApplication<Application>().cacheDir, "elevenlabs_chunks/${project.id}")
+        if (chunkDir.exists()) chunkDir.deleteRecursively()
+
+        val updatedProject = project.copy(
+            lockedVoiceJson = unlocked.toJson(),
+            stage4ChunksJson = "[]",
+            updatedAt = System.currentTimeMillis()
+        )
+        _uiState.update {
+            it.copy(
+                activeProject = updatedProject,
+                lockedVoiceSpec = unlocked,
+                voiceChunks = emptyList(),
+                playingAudioTag = null,
+                isDubbingGenerating = false
+            )
+        }
+        viewModelScope.launch {
+            projectDao.updateProject(updatedProject)
+        }
+        showNotice("🔓 Đã mở khóa giọng. Bạn có thể chọn lại thông số và tạo 3 mẫu mới.")
+    }
+
+    fun generateAllStage4VoiceChunks() {
+        val project = _uiState.value.activeProject ?: return
+        val lockSpec = _uiState.value.lockedVoiceSpec
+        if (!lockSpec.isLocked || lockSpec.voiceId.isBlank()) {
+            showNotice("⚠️ Bạn cần chọn và KHÓA giọng đọc trước khi tạo âm thanh các đoạn!")
+            return
+        }
+
+        val currentChunks = _uiState.value.voiceChunks.ifEmpty {
+            val approved = _uiState.value.segments.filter { it.isApproved && it.vietnameseText.isNotBlank() }
+            Stage4VoiceChunkHelper.planChunksFor10To20Seconds(approved, lockSpec.voiceId)
+        }
+        if (currentChunks.isEmpty()) {
+            showNotice("Chưa có lời đọc đã duyệt để chia đoạn.")
+            return
+        }
+
+        dubbingGenerationJob?.cancel()
+        ElevenLabsTtsEngine.stopAudioPlayback()
+        val total = currentChunks.size
+        val chunkDir = File(getApplication<Application>().cacheDir, "elevenlabs_chunks/${project.id}").apply {
+            if (!exists()) mkdirs()
+        }
+
+        _uiState.update {
+            it.copy(
+                isDubbingGenerating = true,
+                dubbingGenerationProgress = 0.05f,
+                dubbingProgressInt = 5,
+                dubbingStatusMessage = "Đang tạo đoạn 1/$total bằng giọng đã khóa: ${lockSpec.voiceName}...",
+                voiceChunks = currentChunks,
+                playingAudioTag = null
+            )
+        }
+
+        dubbingGenerationJob = viewModelScope.launch {
+            val workingList = currentChunks.toMutableList()
+            var errorCount = 0
+
+            try {
+                for (i in workingList.indices) {
+                    val chunk = workingList[i]
+                    if (chunk.status == VoiceChunkStatus.READY &&
+                        chunk.lockedVoiceId == lockSpec.voiceId &&
+                        !chunk.audioFilePath.isNullOrBlank() &&
+                        File(chunk.audioFilePath).let { f -> f.exists() && f.length() > 1024L }
+                    ) {
+                        continue
+                    }
+
+                    workingList[i] = chunk.copy(status = VoiceChunkStatus.GENERATING, errorMessage = null)
+                    _uiState.update {
+                        val pct = ((i.toFloat() / total) * 0.9f + 0.05f).coerceIn(0.05f, 0.95f)
+                        it.copy(
+                            voiceChunks = workingList.toList(),
+                            dubbingGenerationProgress = pct,
+                            dubbingProgressInt = (pct * 100).toInt(),
+                            dubbingStatusMessage = "Đang tạo Đoạn #${chunk.chunkIndex}/$total (${chunk.timeRangeFormatted})..."
+                        )
+                    }
+
+                    val outFile = File(chunkDir, "chunk_${chunk.chunkIndex}_${lockSpec.voiceId}.mp3")
+                    val synthRes = ElevenLabsTtsEngine.synthesizeSpeechToFile(
+                        text = chunk.scriptText,
+                        voiceId = lockSpec.voiceId,
+                        preferences = lockSpec.preferences,
+                        outputFile = outFile,
+                        forceOverwrite = true
+                    )
+
+                    if (synthRes.isSuccess) {
+                        val file = synthRes.getOrThrow()
+                        val actualDur = ElevenLabsTtsEngine.probeAudioDurationMs(file)
+                        workingList[i] = chunk.copy(
+                            lockedVoiceId = lockSpec.voiceId,
+                            audioFilePath = file.absolutePath,
+                            actualAudioDurationMs = actualDur,
+                            status = VoiceChunkStatus.READY,
+                            errorMessage = null
+                        )
+                    } else {
+                        errorCount++
+                        val errMsg = synthRes.exceptionOrNull()?.localizedMessage ?: "Lỗi ElevenLabs"
+                        workingList[i] = chunk.copy(
+                            lockedVoiceId = lockSpec.voiceId,
+                            audioFilePath = null,
+                            status = VoiceChunkStatus.FAILED,
+                            errorMessage = errMsg
+                        )
+                    }
+
+                    val updatedProj = (_uiState.value.activeProject ?: project).copy(
+                        stage4ChunksJson = Stage4VoiceChunkHelper.serializeChunks(workingList),
+                        updatedAt = System.currentTimeMillis()
+                    )
+                    projectDao.updateProject(updatedProj)
+                    _uiState.update { it.copy(activeProject = updatedProj, voiceChunks = workingList.toList()) }
+                }
+
+                val isDoneAll = Stage4VoiceChunkHelper.isStage4Complete(workingList, lockSpec)
+                _uiState.update {
+                    it.copy(
+                        isDubbingGenerating = false,
+                        dubbingGenerationProgress = if (isDoneAll) 1f else 0.95f,
+                        dubbingProgressInt = if (isDoneAll) 100 else 95,
+                        dubbingStatusMessage = if (isDoneAll) {
+                            "✅ Đủ $total/$total đoạn âm thanh cùng giọng ${lockSpec.voiceName}!"
+                        } else {
+                            "⚠️ Có $errorCount đoạn lỗi. Bấm \"Tạo lại đoạn này\" ở đoạn bị lỗi."
+                        }
+                    )
+                }
+
+                if (isDoneAll) {
+                    showNotice("✅ Đã tạo đủ $total/$total đoạn âm thanh cùng giọng ${lockSpec.voiceName}!")
+                } else {
+                    val firstErr = workingList.firstOrNull { it.status == VoiceChunkStatus.FAILED }?.errorMessage
+                    _uiState.update {
+                        it.copy(
+                            errorAlertTitle = "Có đoạn giọng đọc bị lỗi",
+                            errorAlertMessage = "Hoàn tất ${total - errorCount}/$total đoạn. Còn $errorCount đoạn lỗi${firstErr?.let { msg -> ": $msg" } ?: "."}"
+                        )
+                    }
+                }
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                val cleaned = workingList.map { c ->
+                    if (c.status == VoiceChunkStatus.GENERATING) c.copy(status = VoiceChunkStatus.PENDING) else c
+                }
+                _uiState.update {
+                    it.copy(
+                        isDubbingGenerating = false,
+                        dubbingGenerationProgress = 0f,
+                        dubbingProgressInt = 0,
+                        dubbingStatusMessage = "Đã dừng tạo đoạn âm thanh",
+                        voiceChunks = cleaned
+                    )
+                }
+            }
+        }
+    }
+
+    fun regenerateSingleStage4Chunk(chunkIndex: Int) {
+        val project = _uiState.value.activeProject ?: return
+        val lockSpec = _uiState.value.lockedVoiceSpec
+        if (!lockSpec.isLocked || lockSpec.voiceId.isBlank()) {
+            showNotice("Giọng chưa khóa.")
+            return
+        }
+
+        val currentChunks = _uiState.value.voiceChunks.toMutableList()
+        val idx = currentChunks.indexOfFirst { it.chunkIndex == chunkIndex }
+        if (idx == -1) return
+
+        ElevenLabsTtsEngine.stopAudioPlayback()
+        val target = currentChunks[idx]
+        currentChunks[idx] = target.copy(status = VoiceChunkStatus.GENERATING, errorMessage = null)
+        _uiState.update { it.copy(voiceChunks = currentChunks.toList(), playingAudioTag = null) }
+
+        viewModelScope.launch {
+            val chunkDir = File(getApplication<Application>().cacheDir, "elevenlabs_chunks/${project.id}").apply {
+                if (!exists()) mkdirs()
+            }
+            val outFile = File(chunkDir, "chunk_${target.chunkIndex}_${lockSpec.voiceId}.mp3")
+            val res = ElevenLabsTtsEngine.synthesizeSpeechToFile(
+                text = target.scriptText,
+                voiceId = lockSpec.voiceId,
+                preferences = lockSpec.preferences,
+                outputFile = outFile,
+                forceOverwrite = true
+            )
+
+            val updatedList = _uiState.value.voiceChunks.toMutableList()
+            val pos = updatedList.indexOfFirst { it.chunkIndex == chunkIndex }
+            if (pos != -1) {
+                if (res.isSuccess) {
+                    val f = res.getOrThrow()
+                    val dur = ElevenLabsTtsEngine.probeAudioDurationMs(f)
+                    updatedList[pos] = updatedList[pos].copy(
+                        lockedVoiceId = lockSpec.voiceId,
+                        audioFilePath = f.absolutePath,
+                        actualAudioDurationMs = dur,
+                        status = VoiceChunkStatus.READY,
+                        errorMessage = null
+                    )
+                    showNotice("✅ Đã tạo lại Đoạn #$chunkIndex với cùng giọng ${lockSpec.voiceName}.")
+                } else {
+                    val err = res.exceptionOrNull()?.localizedMessage ?: "Lỗi ElevenLabs"
+                    updatedList[pos] = updatedList[pos].copy(
+                        audioFilePath = null,
+                        status = VoiceChunkStatus.FAILED,
+                        errorMessage = err
+                    )
+                    showNotice("❌ Tạo lại Đoạn #$chunkIndex thất bại: $err")
+                }
+                val updatedProject = (_uiState.value.activeProject ?: project).copy(
+                    stage4ChunksJson = Stage4VoiceChunkHelper.serializeChunks(updatedList),
+                    updatedAt = System.currentTimeMillis()
+                )
+                projectDao.updateProject(updatedProject)
+                _uiState.update { it.copy(activeProject = updatedProject, voiceChunks = updatedList) }
+            }
+        }
     }
 
     fun startAiVoiceDubbing() {
@@ -933,18 +1674,12 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
             return
         }
 
-        var approvedSegs = _uiState.value.segments.filter { it.isApproved && it.vietnameseText.isNotBlank() }
-        if (approvedSegs.isEmpty()) {
-            approvedSegs = _uiState.value.segments.filter { it.vietnameseText.isNotBlank() }
-            if (approvedSegs.isNotEmpty()) {
-                confirmAndApproveAllSubtitles()
-            }
-        }
-
-        if (approvedSegs.isEmpty()) {
-            Toast.makeText(getApplication(), "Chưa có phụ đề tiếng Việt nào để lồng tiếng!", Toast.LENGTH_SHORT).show()
-            showNotice("⚠️ Chưa có phụ đề tiếng Việt nào! Vui lòng dịch hoặc nạp tệp .SRT trước khi lồng tiếng.")
-            _uiState.update { it.copy(selectedTab = 1) }
+        val allNonBlank = _uiState.value.segments.filter { it.vietnameseText.isNotBlank() }
+        val approvedSegs = allNonBlank.filter { it.isApproved }
+        if (!_uiState.value.isSubtitlesConfirmed || approvedSegs.isEmpty() || approvedSegs.size < allNonBlank.size) {
+            Toast.makeText(getApplication(), "Bạn cần bấm Duyệt hết bảng dịch trước khi sang bước lồng tiếng!", Toast.LENGTH_SHORT).show()
+            showNotice("⚠️ Cần kiểm tra và bấm Duyệt đủ toàn bộ bảng dịch trước khi tạo giọng đọc.")
+            _uiState.update { it.copy(selectedTab = 2) }
             return
         }
 
@@ -1042,6 +1777,7 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
     fun stopAiVoiceDubbing() {
         dubbingGenerationJob?.cancel()
         playbackJob?.cancel()
+        ElevenLabsTtsEngine.stopAudioPlayback()
         dubbingService.stopSpeaking()
         _dubbingProgress.value = 0
         _dubbingStatusText.value = "Đã dừng lồng tiếng"
@@ -1049,6 +1785,7 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
             it.copy(
                 isDubbingGenerating = false,
                 isDubbingPlaying = false,
+                playingAudioTag = null,
                 dubbingGenerationProgress = 0f,
                 dubbingProgressInt = 0,
                 dubbingStatusMessage = "Đã dừng lồng tiếng"
@@ -1228,6 +1965,234 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     /**
+     * GIAI ĐOẠN 2:
+     * 1. Tách khung hình (~1 hình/giây) kèm vùng khoanh phụ đề gốc + tách âm thanh theo đoạn ngắn.
+     * 2. Đọc chữ trên hình (phụ đề / tiêu đề / ngày giờ / chú thích) bằng AI thị giác, không rõ ghi [?].
+     * 3. Nhận dạng giọng nói tiếng Trung trên các đoạn âm thanh.
+     * 4. Gộp chữ trùng nhau liên tiếp, lưu Room DB và mở Tab Bảng chữ gốc.
+     */
+    fun runStage2Extraction() {
+        val project = _uiState.value.activeProject
+        if (project == null) {
+            _uiState.update {
+                it.copy(
+                    errorAlertTitle = "Chưa có video",
+                    errorAlertMessage = "Vui lòng tải lên video MP4 trước khi quét chữ."
+                )
+            }
+            return
+        }
+
+        val videoPath = if (project.videoUri.startsWith("file://")) {
+            project.videoUri.removePrefix("file://")
+        } else {
+            project.videoUri
+        }
+        val videoFile = File(videoPath)
+        if (!videoFile.exists() || videoFile.length() < 1024L) {
+            _uiState.update {
+                it.copy(
+                    errorAlertTitle = "Không tìm thấy video",
+                    errorAlertMessage = "Tệp video nguồn không còn trên máy: ${videoFile.absolutePath}"
+                )
+            }
+            return
+        }
+
+        processingJob?.cancel()
+        processingJob = viewModelScope.launch {
+            _uiState.update {
+                it.copy(
+                    isProcessing = true,
+                    processingStage = 1,
+                    processingTitle = "Quét chữ & Giọng nói gốc",
+                    processingSubtitle = "Tách 1 hình/giây + Âm thanh theo đoạn nhỏ",
+                    processingStep1Label = "[1/2] Tách khung hình 1fps & Đọc chữ trên hình",
+                    processingStep2Label = "[2/2] Nhận dạng giọng nói tiếng Trung & Gộp bảng",
+                    processingStageTitle = "Đang tách khung hình (~1 hình/giây)...",
+                    processingProgress = 0.04f,
+                    processingLogs = listOf("Bắt đầu quét video: ${project.title}")
+                )
+            }
+
+            var audioChunksDir: File? = null
+            try {
+                val visualItems = mutableListOf<SubtitleExtractionMerger.RawExtractedTextItem>()
+                val audioItems = mutableListOf<SubtitleExtractionMerger.RawExtractedTextItem>()
+                var failedVisualBatches = 0
+                var totalVisualBatches = 0
+                var lastVisualError: Throwable? = null
+
+                // BƯỚC 1: Tách khung hình 1fps theo lô 10 giây và gửi AI thị giác
+                val roi = project.subtitleRoi.normalized()
+                addLog("Đang tách khung hình 1 hình/giây (vùng phụ đề ${roi.widthPercent}%x${roi.heightPercent}%)...")
+                val extractedFrameCount = VideoFrameExtractor.extractAndProcessFramesInBatches(
+                    videoPath = videoFile.absolutePath,
+                    durationMsHint = project.durationMs,
+                    roi = roi,
+                    batchSize = 10,
+                    onFrameExtracted = { extracted, total ->
+                        val framePct = 0.04f + (extracted.toFloat() / total.coerceAtLeast(1)) * 0.16f
+                        _uiState.update {
+                            it.copy(
+                                processingProgress = framePct.coerceAtMost(0.50f),
+                                processingStageTitle = "Đang tách khung hình $extracted/$total..."
+                            )
+                        }
+                    },
+                    onBatchReady = { batchIdx, totalBatches, batchFrames ->
+                        totalVisualBatches = totalBatches
+                        val startSec = batchFrames.first().timestampMs / 1000L
+                        val endSec = batchFrames.last().timestampMs / 1000L
+                        _uiStateupdateSafe(
+                            stage = 1,
+                            progress = 0.20f + ((batchIdx.toFloat() / totalBatches.coerceAtLeast(1)) * 0.35f),
+                            title = "Đọc chữ trên hình (lô ${batchIdx + 1}/$totalBatches • ${startSec}s-${endSec}s)..."
+                        )
+                        addLog("AI thị giác đang đọc lô ${batchIdx + 1}/$totalBatches (${batchFrames.size} khung hình)...")
+
+                        val res = FirebaseGeminiService.extractVisualTextFromFrameBatch(
+                            frames = batchFrames,
+                            roi = roi,
+                            videoTitle = project.title
+                        )
+                        res.onSuccess { items ->
+                            visualItems.addAll(items)
+                            addLog("-> Lô ${batchIdx + 1}: tìm thấy ${items.size} đoạn chữ trên hình.")
+                        }.onFailure { err ->
+                            failedVisualBatches++
+                            lastVisualError = err
+                            addLog("⚠️ Lô hình ${batchIdx + 1} lỗi: ${err.localizedMessage ?: err.message}")
+                        }
+                    }
+                )
+                addLog("Đã đọc xong $extractedFrameCount khung hình ($totalVisualBatches lô).")
+
+                // BƯỚC 2: Tách âm thanh thành từng đoạn <= 25s và nhận dạng giọng nói tiếng Trung
+                _uiStateupdateSafe(
+                    stage = 2,
+                    progress = 0.58f,
+                    title = "Đang tách âm thanh thành đoạn nhỏ..."
+                )
+                val audioResult = AudioExtractorHelper.extractAudioChunksFromVideo(getApplication(), videoFile)
+                val chunkedAudio = audioResult.getOrElse { err ->
+                    throw err
+                }
+                audioChunksDir = chunkedAudio.chunks.firstOrNull()?.file?.parentFile
+
+                var failedAudioChunks = 0
+                var lastAudioError: Throwable? = null
+                if (!chunkedAudio.hasAudioTrack || chunkedAudio.chunks.isEmpty()) {
+                    addLog("Video không có giọng nói/âm thanh, giữ kết quả chữ trên hình.")
+                } else {
+                    val totalChunks = chunkedAudio.chunks.size
+                    addLog("Đã chia âm thanh thành $totalChunks đoạn. Đang nhận dạng tiếng Trung...")
+                    for ((idx, chunk) in chunkedAudio.chunks.withIndex()) {
+                        _uiStateupdateSafe(
+                            stage = 2,
+                            progress = 0.60f + ((idx.toFloat() / totalChunks.coerceAtLeast(1)) * 0.30f),
+                            title = "Nhận dạng giọng nói (đoạn ${idx + 1}/$totalChunks)..."
+                        )
+                        val asrRes = FirebaseGeminiService.transcribeChineseAudioChunk(
+                            chunk = chunk,
+                            videoTitle = project.title
+                        )
+                        asrRes.onSuccess { items ->
+                            audioItems.addAll(items)
+                            addLog("-> Đoạn âm ${idx + 1}/$totalChunks: ${items.size} câu thoại.")
+                        }.onFailure { err ->
+                            failedAudioChunks++
+                            lastAudioError = err
+                            addLog("⚠️ Đoạn âm ${idx + 1} lỗi: ${err.localizedMessage ?: err.message}")
+                        }
+                    }
+                }
+
+                // Kiểm tra lỗi toàn phần (không che giấu lỗi nếu mọi nguồn AI đều thất bại)
+                val allVisualFailed = totalVisualBatches > 0 && failedVisualBatches >= totalVisualBatches
+                val allAudioFailed = chunkedAudio.chunks.isNotEmpty() && failedAudioChunks >= chunkedAudio.chunks.size
+                if (visualItems.isEmpty() && audioItems.isEmpty() && (allVisualFailed || allAudioFailed)) {
+                    val cause = lastVisualError ?: lastAudioError ?: IllegalStateException("Không thể đọc dữ liệu từ AI.")
+                    throw cause
+                }
+
+                _uiStateupdateSafe(
+                    stage = 2,
+                    progress = 0.94f,
+                    title = "Đang gộp chữ trùng lặp và lập bảng..."
+                )
+                val mergedSegments = SubtitleExtractionMerger.mergeVisualAndAudio(
+                    projectId = project.id,
+                    visualItems = visualItems,
+                    audioItems = audioItems,
+                    videoDurationMs = project.durationMs
+                )
+
+                subtitleDao.deleteSubtitlesForProject(project.id)
+                if (mergedSegments.isNotEmpty()) {
+                    subtitleDao.insertSubtitles(mergedSegments)
+                }
+                val savedSegments = subtitleDao.getSubtitlesList(project.id)
+
+                _uiState.update {
+                    it.copy(
+                        isProcessing = false,
+                        processingStage = 2,
+                        processingProgress = 1.0f,
+                        processingStageTitle = "Hoàn tất quét bảng chữ gốc!",
+                        segments = savedSegments,
+                        translationSuccessful = false,
+                        isSubtitlesConfirmed = false,
+                        selectedTab = 1
+                    )
+                }
+
+                val unclearCount = savedSegments.count { it.hasUnclearText }
+                val warningSuffix = buildString {
+                    if (failedVisualBatches > 0 || failedAudioChunks > 0) {
+                        append(" (Có ${failedVisualBatches} lô hình, ${failedAudioChunks} đoạn âm bị lỗi khi quét)")
+                    }
+                    if (unclearCount > 0) {
+                        append(" • Có $unclearCount dòng chứa [?] cần kiểm tra lại")
+                    }
+                }
+                showNotice("Đã quét xong ${savedSegments.size} dòng chữ gốc$warningSuffix.")
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                _uiState.update {
+                    it.copy(
+                        isProcessing = false,
+                        processingProgress = 0f,
+                        processingStageTitle = "Đã hủy quét video."
+                    )
+                }
+            } catch (t: Throwable) {
+                val detail = t.localizedMessage ?: t.message ?: "Lỗi kết nối AI"
+                _uiState.update {
+                    it.copy(
+                        isProcessing = false,
+                        errorAlertTitle = "Quét chữ thất bại",
+                        errorAlertMessage = "Không thể hoàn tất quét chữ & giọng nói: $detail"
+                    )
+                }
+            } finally {
+                try {
+                    audioChunksDir?.deleteRecursively()
+                } catch (_: Exception) {}
+            }
+        }
+    }
+
+    private fun _uiStateupdateSafe(stage: Int, progress: Float, title: String) {
+        _uiState.update {
+            it.copy(
+                processingStage = stage,
+                processingProgress = progress.coerceIn(0f, 1f),
+                processingStageTitle = title
+            )
+        }
+    }
+
+    /**
      * Dịch thuật phụ đề AI độc lập cho Tab Phụ đề:
      * [1/2] Bóc tách âm thanh video (Whisper AI)
      * [2/2] Dịch thuật ngữ cảnh chuẩn xác sang Tiếng Việt (Gemini Flash Batch JSON)
@@ -1256,9 +2221,13 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
                 it.copy(
                     isProcessing = true,
                     processingStage = 1,
+                    processingTitle = "Tiến trình Dịch Phụ Đề AI",
+                    processingSubtitle = "Bóc tách & Dịch thuật -> Tự động lưu .SRT/.TXT",
+                    processingStep1Label = "[1/2] Bóc tách âm thanh lời thoại",
+                    processingStep2Label = "[2/2] Dịch ngữ cảnh sang Tiếng Việt & Lưu .SRT",
                     processingStageTitle = "[1/2] Bóc tách âm thanh video...",
                     processingProgress = 0.1f,
-                    processingLogs = listOf("Khởi động hệ thống xử lý XThoáng AI ($engineName)...")
+                    processingLogs = listOf("Khởi động hệ thống xử lý AI...")
                 )
             }
 
@@ -1407,13 +2376,13 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
                         lastExportedSrt = autoSrtFile,
                         lastExportedTxt = autoTxtFile,
                         translationSuccessful = true,
-                        isSubtitlesConfirmed = true,
+                        isSubtitlesConfirmed = false,
                         isDubbingPlaying = false,
                         isProcessing = false,
-                        selectedTab = 1 // Chuyển sang Tab Phụ đề
+                        selectedTab = 2 // Chuyển sang Tab Duyệt dịch
                     )
                 }
-                showNotice("✅ Đã dịch xong phụ đề & tự động xuất file .SRT/.TXT vào thư mục Download/XThoang_AI! Hãy kiểm tra nội dung trước khi sang bước lồng tiếng.")
+                showNotice("✅ Đã dịch xong phụ đề & tự động xuất file .SRT/.TXT vào thư mục Download/Rexth! Hãy kiểm tra nội dung trước khi sang bước lồng tiếng.")
             } catch (e: kotlinx.coroutines.CancellationException) {
                 _uiState.update {
                     it.copy(
@@ -1426,9 +2395,8 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
                 _uiState.update {
                     it.copy(
                         isProcessing = false,
-                        errorAlertTitle = "Lỗi kết nối API Key",
-                        errorAlertMessage = e.message ?: "Lỗi kết nối API Key, vui lòng kiểm tra lại.",
-                        showApiKeyDialog = true
+                        errorAlertTitle = "Lỗi kết nối dịch thuật",
+                        errorAlertMessage = e.message ?: "Lỗi kết nối AI, vui lòng thử lại."
                     )
                 }
             } catch (t: Throwable) {
@@ -1464,11 +2432,14 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
             return
         }
 
-        val segments = _uiState.value.segments.filter { it.vietnameseText.isNotBlank() }
-        if (segments.isEmpty()) {
-            showNotice("Chưa có câu phụ đề tiếng Việt nào để lồng tiếng! Vui lòng bấm 'Dịch Phụ Đề' hoặc nạp file .SRT trước.")
+        val nonBlankSegments = _uiState.value.segments.filter { it.vietnameseText.isNotBlank() }
+        val approvedSegments = nonBlankSegments.filter { it.isApproved }
+        if (!_uiState.value.isSubtitlesConfirmed || approvedSegments.isEmpty() || approvedSegments.size < nonBlankSegments.size) {
+            showNotice("⚠️ Bạn cần kiểm tra và bấm Duyệt hết bảng dịch ở Bước 3 trước khi tạo giọng đọc!")
+            _uiState.update { it.copy(selectedTab = 2) }
             return
         }
+        val segments = approvedSegments
 
         dubbingGenerationJob?.cancel()
         dubbingGenerationJob = viewModelScope.launch {
@@ -1532,7 +2503,7 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
                 }
 
                 Toast.makeText(getApplication(), "Lồng tiếng AI hoàn tất! Đã lưu: ${masterAudioFile.name}", Toast.LENGTH_LONG).show()
-                showNotice("🎙️ Đã tạo xong file âm thanh lồng tiếng độc lập: ${masterAudioFile.name} và lưu vào thư mục Download/XThoang_AI!")
+                showNotice("🎙️ Đã tạo xong file âm thanh lồng tiếng độc lập: ${masterAudioFile.name} và lưu vào thư mục Download/Rexth!")
             } catch (e: kotlinx.coroutines.CancellationException) {
                 _dubbingProgress.value = 0
                 _dubbingStatusText.value = "Đã dừng lồng tiếng"
@@ -1568,7 +2539,8 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
      * Incorporates battery safety protection and 5-minute timeout protection.
      */
     fun startExportAndCleanup(directExport: Boolean = false, bypassBatteryCheck: Boolean = false) {
-        val project = _uiState.value.activeProject
+        val currentState = _uiState.value
+        val project = currentState.activeProject
         if (project == null) {
             _uiState.update {
                 it.copy(
@@ -1577,6 +2549,30 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
                 )
             }
             return
+        }
+
+        if (!directExport) {
+            val readiness = Stage5ExportHelper.evaluateReadiness(
+                project = project,
+                segments = currentState.segments,
+                isSubtitlesConfirmed = currentState.isSubtitlesConfirmed,
+                lockedVoiceSpec = currentState.lockedVoiceSpec,
+                voiceChunks = currentState.voiceChunks,
+                verifyAudioFilesOnDisk = true
+            )
+            if (!readiness.isReady) {
+                val targetTab = if (!readiness.isStage3Approved) 2 else 3
+                val detailMsg = readiness.blockingReasonsVi.joinToString("\n• ", prefix = "• ")
+                _uiState.update {
+                    it.copy(
+                        selectedTab = targetTab,
+                        errorAlertTitle = "Chưa đủ điều kiện xuất MP4",
+                        errorAlertMessage = "Vui lòng hoàn tất các bước trước khi xuất video 1080x1920:\n$detailMsg"
+                    )
+                }
+                showNotice("⚠️ Chưa thể xuất MP4: ${readiness.blockingReasonsVi.firstOrNull().orEmpty()}")
+                return
+            }
         }
 
         // Cơ chế bảo vệ pin: Kiểm tra dung lượng pin trước tác vụ render nặng
@@ -1594,7 +2590,9 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
             }
         }
 
-        val segments = if (directExport) emptyList() else _uiState.value.segments
+        val segments = if (directExport) emptyList() else currentState.segments
+        val voiceChunks = if (directExport) emptyList() else currentState.voiceChunks
+        val lockedVoiceSpec = currentState.lockedVoiceSpec
         val hasSubtitlesOrDubbing = segments.isNotEmpty() && segments.any { it.vietnameseText.isNotBlank() }
 
         renderJob?.cancel()
@@ -1604,22 +2602,23 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
                     isRenderingFFmpeg = true,
                     ffmpegRenderProgress = 0.05f,
                     ffmpegStatusMessage = if (hasSubtitlesOrDubbing && !directExport) {
-                        "Khởi tạo tiến trình xuất video XThoáng AI (Hòa âm giọng đọc + Che phụ đề cũ)..."
+                        "Khởi tạo tiến trình xuất MP4 dọc 1080x1920 (Làm mờ vùng khoanh + Giọng ElevenLabs)..."
                     } else {
-                        "Khởi tạo tiến trình xuất video trực tiếp..."
+                        "Khởi tạo tiến trình xuất MP4 dọc 1080x1920..."
                     }
                 )
             }
 
             try {
-                // TIẾN TRÌNH RENDER CHẠY LIÊN TỤC KHÔNG GIỚI HẠN THỜI GIAN (TIMEOUT REMOVED)
                 val exportedVideo = VideoExportService.renderVideoWithFFmpeg(
                     context = getApplication(),
                     project = project,
                     segments = segments,
-                    options = _uiState.value.ffmpegOptions,
-                    voiceDubbingService = if (directExport) null else dubbingService
-                ) { step, pct, msg ->
+                    options = currentState.ffmpegOptions,
+                    voiceDubbingService = null,
+                    voiceChunks = voiceChunks,
+                    lockedVoiceSpec = lockedVoiceSpec
+                ) { _, pct, msg ->
                     _uiState.update {
                         it.copy(
                             ffmpegRenderProgress = pct,
@@ -1629,9 +2628,9 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
                 }
 
                 val successMsg = if (hasSubtitlesOrDubbing && !directExport) {
-                    "Xuất video thành công! Video MP4 đã được hòa âm hoàn chỉnh (giọng đọc lồng tiếng + nhạc nền) và nhúng phụ đề Tiếng Việt."
+                    "Xuất video MP4 dọc 1080x1920 thành công! Đã làm mờ chữ gốc, đặt phụ đề Việt và hòa âm giọng ${lockedVoiceSpec.voiceName} khớp mốc thời gian."
                 } else {
-                    "Xuất video hoàn tất thành công! Video MP4 đã được lưu vào máy."
+                    "Xuất video MP4 dọc 1080x1920 hoàn tất thành công! Đã lưu vào máy."
                 }
 
                 _uiState.update {
@@ -1653,14 +2652,15 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
                 }
                 showNotice("Đã hủy tiến trình xuất video theo yêu cầu.")
             } catch (t: Throwable) {
-                val detail = t.localizedMessage ?: t.message ?: t.javaClass.simpleName
+                val detail = Stage5ExportHelper.formatStage5VietnameseError(t)
                 _uiState.update {
                     it.copy(
                         isRenderingFFmpeg = false,
-                        errorAlertTitle = "Lỗi xuất video",
-                        errorAlertMessage = "Không thể xuất video: $detail"
+                        errorAlertTitle = "Lỗi xuất video MP4",
+                        errorAlertMessage = "Không thể xuất video MP4 1080x1920:\n$detail"
                     )
                 }
+                showNotice("❌ Lỗi xuất MP4: $detail")
             }
         }
     }
@@ -1770,9 +2770,9 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
             val success = VideoExportService.downloadToDeviceDownloads(getApplication(), file, mimeType)
             if (success) {
                 _uiState.update { it.copy(lastDownloadedFileName = file.name) }
-                showNotice("📥 Đã tải file vào thư mục Download/XThoang_AI: ${file.name}")
+                showNotice("📥 Đã tải file vào thư mục Download/Rexth: ${file.name}")
             } else {
-                showNotice("❌ Không thể lưu tệp vào Download/XThoang_AI: ${file.name} (kiểm tra quyền lưu trữ hoặc tệp nguồn).")
+                showNotice("❌ Không thể lưu tệp vào Download/Rexth: ${file.name} (kiểm tra quyền lưu trữ hoặc tệp nguồn).")
             }
         }
     }
@@ -1861,10 +2861,11 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
                     activeProject = localProject,
                     hasVideoLoaded = true,
                     segments = savedSegments,
+                    stage3Glossary = Stage3TranslationHelper.parseGlossary(localProject.glossaryJson),
                     currentPlaybackTimeMs = 0L,
                     isPlaying = false,
                     isDubbingPlaying = false,
-                    isSubtitlesConfirmed = savedSegments.isNotEmpty() && savedSegments.all { seg -> seg.isApproved },
+                    isSubtitlesConfirmed = savedSegments.isNotEmpty() && savedSegments.all { seg -> seg.isApproved && seg.vietnameseText.isNotBlank() },
                     selectedTab = 0
                 )
             }
@@ -1875,6 +2876,7 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
     override fun onCleared() {
         super.onCleared()
         playbackJob?.cancel()
+        ElevenLabsTtsEngine.stopAudioPlayback()
         dubbingService.clearTempAudioFiles()
         dubbingService.release()
     }

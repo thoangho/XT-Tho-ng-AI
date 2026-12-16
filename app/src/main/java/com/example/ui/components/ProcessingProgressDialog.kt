@@ -66,6 +66,8 @@ fun ProcessingProgressDialog(
     onCancel: () -> Unit = onDismiss,
     title: String = "Tiến trình Dịch Phụ Đề AI (Độc lập)",
     subtitle: String = "Bóc tách & Dịch thuật -> Tự động lưu .SRT/.TXT",
+    step1Label: String = "[1/2] Bóc tách âm thanh lời thoại",
+    step2Label: String = "[2/2] Dịch ngữ cảnh sang Tiếng Việt & Lưu .SRT",
     totalStages: Int = 2,
     batteryInfo: com.example.util.BatteryInfo? = null
 ) {
@@ -166,13 +168,13 @@ fun ProcessingProgressDialog(
                     Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                         StageStepRow(
                             step = 1,
-                            label = "[1/2] Bóc tách âm thanh lời thoại (Whisper AI)",
+                            label = step1Label,
                             isCurrent = currentStage == 1,
                             isDone = currentStage > 1
                         )
                         StageStepRow(
                             step = 2,
-                            label = "[2/2] Dịch ngữ cảnh 100% sang Tiếng Việt & Lưu .SRT",
+                            label = step2Label,
                             isCurrent = currentStage == 2,
                             isDone = progress >= 1.0f || currentStage > 2
                         )

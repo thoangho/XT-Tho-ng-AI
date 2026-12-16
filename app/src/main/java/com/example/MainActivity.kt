@@ -40,6 +40,7 @@ import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.yield
 import java.io.File
 
 class MainActivity : ComponentActivity() {
@@ -50,24 +51,6 @@ class MainActivity : ComponentActivity() {
         super.onCreate(savedInstanceState)
         configureAppCheck(this, intent)
         enableEdgeToEdge()
-
-        // 1. Khởi tạo ban đầu: Chưa có video đầu vào -> Ẩn hoàn toàn 2 nút 'Dịch Phụ Đề' & 'Xuất video'
-        updateActionButtonVisibility(hasVideo = false)
-
-        // 2. Bảo vệ tiến trình xử lý:
-        // Chỉ giữ FLAG_KEEP_SCREEN_ON khi đang xử lý; không khóa chạm (FLAG_NOT_TOUCHABLE).
-        lifecycleScope.launch {
-            studioViewModel.uiState
-                .map { it.isProcessing || it.isDubbingGenerating || it.isRenderingFFmpeg || it.isRetranslatingAll }
-                .distinctUntilChanged()
-                .collect { isActiveProcessing ->
-                    if (isActiveProcessing) {
-                        enableDubbingProtectionMode()
-                    } else {
-                        disableDubbingProtectionMode()
-                    }
-                }
-        }
 
         setContent {
             MyApplicationTheme {
@@ -85,14 +68,28 @@ class MainActivity : ComponentActivity() {
         val currentUser by auth.authStateFlow()
             .collectAsStateWithLifecycle(initialValue = auth.currentUser)
 
+        LaunchedEffect(studioViewModel) {
+            studioViewModel.uiState
+                .map { it.isProcessing || it.isDubbingGenerating || it.isRenderingFFmpeg || it.isRetranslatingAll }
+                .distinctUntilChanged()
+                .collect { isActiveProcessing ->
+                    if (isActiveProcessing) {
+                        enableDubbingProtectionMode()
+                    } else {
+                        disableDubbingProtectionMode()
+                    }
+                }
+        }
+
         LaunchedEffect(Unit) {
+            yield()
             if (auth.currentUser == null) {
                 attemptAutoSignIn(
                     context = context,
                     credentialManager = credentialManager,
                     onAuthSuccess = {},
                     onUnauthenticated = {},
-                    scope = scope
+                    scope = lifecycleScope
                 )
             }
         }

@@ -22,6 +22,6 @@ dependencyResolutionManagement {
   }
 }
 
-rootProject.name = "XT Thoáng AI"
+rootProject.name = "Rexth"
 
 include(":app")

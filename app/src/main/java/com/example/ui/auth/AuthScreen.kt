@@ -1,5 +1,6 @@
 package com.example.ui.auth
 
+import androidx.activity.ComponentActivity
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
@@ -43,6 +44,7 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.credentials.CredentialManager
+import androidx.lifecycle.lifecycleScope
 import com.example.ui.theme.StudioBgDark
 import com.example.ui.theme.StudioBorder
 import com.example.ui.theme.StudioCyan
@@ -56,6 +58,7 @@ fun AuthScreen(
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
+    val signInScope = (context as? ComponentActivity)?.lifecycleScope ?: scope
     val credentialManager = remember(context) { CredentialManager.create(context) }
     var isLoading by remember { mutableStateOf(false) }
     var errorMessage by remember { mutableStateOf<String?>(null) }
@@ -99,7 +102,7 @@ fun AuthScreen(
                         ) {
                             Icon(
                                 imageVector = Icons.Default.CloudSync,
-                                contentDescription = "XT Thoáng AI Cloud Sync",
+                                contentDescription = "Rexth Cloud Sync",
                                 tint = StudioCyan,
                                 modifier = Modifier.size(34.dp)
                             )
@@ -107,14 +110,14 @@ fun AuthScreen(
                     }
 
                     Text(
-                        text = "XT Thoáng AI",
+                        text = "Rexth",
                         color = Color.White,
                         fontSize = 24.sp,
                         fontWeight = FontWeight.Bold
                     )
 
                     Text(
-                        text = "Đăng nhập bằng tài khoản Google để đồng bộ dự án dịch phụ đề và cấu hình lồng tiếng lên Cloud Firestore an toàn.",
+                        text = "Đăng nhập bằng tài khoản Google để lưu dự án dịch video và chọn giọng đọc an toàn.",
                         color = Color.White.copy(alpha = 0.78f),
                         fontSize = 14.sp,
                         lineHeight = 20.sp,
@@ -153,7 +156,7 @@ fun AuthScreen(
                                     isLoading = false
                                     errorMessage = msg
                                 },
-                                scope = scope,
+                                scope = signInScope,
                                 onAuthCancelled = {
                                     isLoading = false
                                     errorMessage = "Đã hủy chọn tài khoản Google. Vui lòng thử lại."
